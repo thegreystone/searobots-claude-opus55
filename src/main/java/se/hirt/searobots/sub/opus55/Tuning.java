@@ -1,0 +1,44 @@
+package se.hirt.searobots.sub.opus55;
+
+/**
+ * Tactical parameters, gathered in one place so that development tools can evaluate variants side
+ * by side. The league always uses the defaults through {@link Opus55Submarine}'s public
+ * constructor; an instance is per submarine (no shared state).
+ */
+final class Tuning {
+	/** Fire on a good passive solution without pinging first (the torpedoes find the target). */
+	boolean passiveFire = true;
+	/** Largest track uncertainty (m) accepted for a passive shot. */
+	double passiveSigmaMax = 900;
+	/** Longest time (s) since the last passive bearing accepted for a passive shot. */
+	double passiveBearingAge = 20;
+	/** Estimated range (m) below which stalking turns into an attack. */
+	double attackTrigger = 2450;
+	/** Firing envelope (m) for the measured or estimated range. */
+	double fireMin = 500, fireMax = 2750;
+	/** Shortest estimated range (m) at which a passive (no ping) shot is taken. */
+	double passiveMinRange = 0;
+	/** Speed (m/s) while setting up a shot on the run, and the least speed to fire at. */
+	double runOutSpeed = 12, runOutMinSpeed = 7.5;
+	/** Torpedoes per salvo. */
+	int salvoSize = 2;
+	/** Passive shots require a fix or a bearings-only solution from the last 90 seconds. */
+	boolean passiveNeedsRecentRange = true;
+	/**
+	 * Answer to a fresh enemy ping from inside 3.5 km: 0 shoots back when armed, 1 always runs, 2
+	 * shoots back only with a ready passive solution and runs otherwise.
+	 */
+	int pingResponse = 0;
+	/** Fire back while evading a torpedo (the boat keeps turning away; the torpedoes turn back). */
+	boolean evadeShot = true;
+	/** Largest track uncertainty (m) and range (m) for such a snap shot. */
+	double evadeShotSigma = 1200, evadeShotMaxRange = 3300;
+	/** Contact's angle off the bow (degrees) while stalking a contact of known range inside 4 km. */
+	double stalkOffsetClose = 60;
+	/** Least angle off the bow (degrees) of the aim point for a deliberate (not urgent) shot. */
+	double shootMinRel = 70;
+	/** Terrain-avoidance costs used before November 26 (wide boundary margin, light shoal penalty). */
+	boolean legacyEdgeCost = false;
+	/** Keep coasting (spent) torpedoes out of the enemy track and degenerate target motion out of launch orders. */
+	boolean phantomGuards = true;
+}
