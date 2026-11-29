@@ -17,24 +17,26 @@ alternating, master seed `20261126`; reproduce with `mvn -Pmatch33 -Dopponent=al
 
 | Opponent | Won | Lost | Drawn | Net | Peak CPU per match |
 |---|---|---|---|---|---|
-| Default | 27 | 0 | 6 | +27 | 3.7 s |
-| Claude | 22 | 0 | 11 | +22 | 3.5 s |
-| Codex | 21 | 1 | 11 | +20 | 3.1 s |
-| Gemini | 11 | 6 | 16 | +5 | 2.9 s |
+| Default | 28 | 0 | 5 | +28 | 5.8 s |
+| Claude | 24 | 1 | 8 | +23 | 5.3 s |
+| Codex | 24 | 2 | 7 | +22 | 5.0 s |
+| Gemini | 17 | 3 | 13 | +14 | 5.7 s |
 
-No forfeits; the league budget is 30 s of CPU per match. Most draws against Gemini are mutual
-kills: both boats launch within the same second and both salvos arrive.
+No forfeits; the league budget is 30 s of CPU per match. (The machine that measured these CPU
+times also measures the November 26 build about 50% slower than it did then.) Most draws against
+Gemini are mutual kills: both boats launch within the same second and both salvos arrive.
 
 Larger samples from the development lab on fresh maps (seed `8008`):
 
 | Opponent | Games | Won | Lost | Drawn | Net | Our torpedo hits / launched |
 |---|---|---|---|---|---|---|
-| Default | 48 | 43 | 0 | 5 | +43 | 84 / 102 |
-| Claude | 96 | 68 | 6 | 22 | +62 | 138 / 192 |
-| Codex | 96 | 63 | 11 | 22 | +52 | 157 / 278 |
-| Gemini | 96 | 45 | 13 | 38 | +32 | 154 / 238 |
+| Default | 48 | 42 | 0 | 6 | +42 | 81 / 100 |
+| Claude | 96 | 72 | 6 | 18 | +66 | 122 / 186 |
+| Codex | 96 | 71 | 5 | 20 | +66 | 172 / 208 |
+| Gemini | 96 | 53 | 14 | 29 | +39 | 145 / 220 |
 
-No self-inflicted torpedo hits and no forfeits in these 336 games.
+No self-inflicted torpedo hits and no forfeits in these 336 games. All results are with
+`searobots` 0.1.4.
 
 ---
 
@@ -100,6 +102,11 @@ point through an inverse model of the fin dynamics; and if the run will pass out
 fuse, the warhead fires at the closest point of approach. A hit at the fuse distance does about
 975 damage, so salvos are two torpedoes: the second finishes the job.
 
+A torpedo also detonates on touching the seabed, and the boat usually fires from deep water. The
+weapon therefore climbs as steeply as the ground over its next ~12 s of run requires, looking
+along its heading and along the heading it is turning toward, and steers around shoals that reach
+almost to the surface.
+
 ---
 
 ## What the lab taught us
@@ -134,6 +141,29 @@ The snap shot also improved Codex (+33 vs +26 over 48 games) and Claude (+37 vs 
 | Stalk with the contact on the beam / abaft it inside 4 km | +29 / +25 | +28 |
 | Deliberate shots only abaft the beam / at any angle (70° kept) | +16 / +22 | +28 |
 
+**Engine 0.1.4, and torpedoes that hit the seabed.** `searobots` 0.1.4 classifies sonar contacts
+by blade-rate tonal (passive) and echo extent (active) instead of estimated speed, and a torpedo
+with its motor off is quieter. The unchanged boat did as well as before against Claude, Codex and
+Default but clearly worse against Gemini. Looking for the cause turned up an older problem that
+mattered more: against Gemini on one set of maps, 39 of our 243 torpedoes (16%) hit the seabed
+while still running, 13 of them within 30 s of launch. A weapon fired from deep water toward
+rising ground only ever asked for 20° of pitch, which cannot out-climb a steep slope, and it only
+looked straight ahead while turning toward the target. Climbing as steeply as the ground ahead
+requires (and steering around shoals that reach the surface) cut that to 1 of 220 on the same
+maps. Net over three sets of maps (seeds `8008`,
+`5005`, `c0de`; 288 games per opponent, 144 against Default):
+
+| Opponent | 0.1.3 | 0.1.4 | 0.1.4, climbing torpedoes (**adopted**) | Hit rate 0.1.4 → adopted |
+|---|---|---|---|---|
+| Gemini | +76 | +40 | +71 | 56% → 64% |
+| Codex | +171 | +188 | +195 | 69% → 76% |
+| Claude | +199 | +200 | +212 | 69% → 77% |
+| Default | +124 | +124 | +125 | 73% → 81% |
+
+Trusting the new classification (speed decides only for contacts too faint to classify) removed
+about a third of the false evasions against Codex, but made no measurable difference to the
+results (+600 against +603 in total), so it is not enabled (`Variants.TrustClass`).
+
 **Observations behind the doctrine** (from ground truth only, never from the opponents' code):
 
 * Gemini's torpedoes run out silently and switch to active homing 26 to 37 s after launch,
@@ -143,10 +173,11 @@ The snap shot also improved Codex (+33 vs +26 over 48 games) and Claude (+37 vs 
   15 m/s boat outruns a 22 m/s, 240 s torpedo only from about 2.3 km, and turning around costs
   about a minute because yaw lags 30 s behind the rudder. Several of these games were lost to a
   torpedo with one second of fuel left.
-* The sonar classifies contacts by speed alone, so a torpedo that runs out of fuel coasts on as a
-  slow "submarine". Tracked as the enemy, it produced shots at phantoms, and once a salvo whose
-  predicted target rode along with our own boat. The threat board now follows spent torpedoes by
-  continuity, and launch orders never give the target our own velocity.
+* Up to engine 0.1.3 the sonar classified contacts by speed alone, so a torpedo that ran out of
+  fuel coasted on as a slow "submarine". Tracked as the enemy, it produced shots at phantoms, and
+  once a salvo whose predicted target rode along with our own boat. The threat board now follows
+  spent torpedoes by continuity, and launch orders never give the target our own velocity. (Since
+  0.1.4 a coasting torpedo keeps its torpedo tonal until it is too faint to classify.)
 * A boat aground on a shoal at the surface makes the engine's terrain solver very slow (one league
   game took over ten minutes of wall time). The navigator now weighs shoals against the
   boundary margin so that a U-turn near the edge beats running into shallows, and a grounded boat
@@ -161,13 +192,15 @@ submission.
 
 * `lab.MatchLab`: runs league-rules matches in parallel (`sub=`, `vs=`, `games=`, `seed=`,
   `threads=`, `minutes=`, `verbose=0|1|2`, `only=3,7`, `record=<dir>`, `solo=true`) and reports
-  every launch, the closest approach of every torpedo, the cause of every hit point lost, source
+  every launch, the closest approach of every torpedo, the depth and floor height of every
+  detonation (a torpedo on the floor hit the seabed), the cause of every hit point lost, source
   level histograms, ping counts, evasion statistics, launches at targets that were really far
   away, and damage from anything but torpedoes. With `seed=` equal to a `LeagueSparringRunner`
   `--seed` it plays exactly the same maps.
 * `NavTrace`, `EngagementTrace`, `ThreatTrace`, `TmaTrace`, `TrackAccuracy`, `FireTriggers`,
-  `PingResponse`: focused traces of navigation, torpedo engagements, threat classification,
-  passive tracking accuracy, and what triggers opponents' launches.
+  `PingResponse`, `OwnTorpTrace`: focused traces of navigation, torpedo engagements, threat
+  classification, passive tracking accuracy, what triggers opponents' launches, and our own
+  torpedoes' first seconds over the terrain (`-Dsub=` picks a variant).
 * `Variants`: tactical variants for A/B comparison in the lab, one per experiment in the tables
   above (`Tuning` holds the parameters; the league always gets the defaults).
 

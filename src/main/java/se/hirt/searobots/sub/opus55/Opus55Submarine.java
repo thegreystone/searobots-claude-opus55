@@ -121,7 +121,7 @@ public class Opus55Submarine implements SubmarineController {
 
 	@Override
 	public TorpedoController createTorpedoController() {
-		return new Opus55Torpedo();
+		return new Opus55Torpedo(tune);
 	}
 
 	@Override
@@ -697,7 +697,8 @@ public class Opus55Submarine implements SubmarineController {
 		SonarContact sub = null;
 		double bestOff = Double.MAX_VALUE;
 		for (SonarContact c : in.sonarContacts()) {
-			if (isTorpedo(c) || (tune.phantomGuards && threats.spentTorpedo(t, c, torps))) {
+			boolean mayBeSpent = !tune.spentOnlyUnknown || c.classification() == SonarContact.Classification.UNKNOWN;
+			if (isTorpedo(c) || (tune.phantomGuards && mayBeSpent && threats.spentTorpedo(t, c, torps))) {
 				continue;
 			}
 			double off = enemy.valid ? Math.abs(Geo.diff(c.bearing(), Geo.bearing(x, y, enemy.x, enemy.y)))
@@ -785,7 +786,24 @@ public class Opus55Submarine implements SubmarineController {
 		return Math.max(55, sl - 35);
 	}
 
-	private static boolean isTorpedo(SonarContact c) {
-		return c.classification() == SonarContact.Classification.TORPEDO || c.estimatedSpeed() > 17.5;
+	private boolean isTorpedo(SonarContact c) {
+		return isTorpedo(c, 17.5, tune.trustClassification);
+	}
+
+	/**
+	 * True for a torpedo contact: classified as one, or faster than {@code speedThreshold}. Since
+	 * engine 0.1.4 the sonar classifies by blade-rate tonal (passive) and echo extent (active), which
+	 * is reliable whenever it classifies at all; with {@code trustClassification} the noisy speed
+	 * estimate (up to 50% error on faint contacts) only decides for contacts too faint to classify.
+	 */
+	static boolean isTorpedo(SonarContact c, double speedThreshold, boolean trustClassification) {
+		var cls = c.classification();
+		if (cls == SonarContact.Classification.TORPEDO) {
+			return true;
+		}
+		if (trustClassification && cls != SonarContact.Classification.UNKNOWN) {
+			return false;
+		}
+		return c.estimatedSpeed() > speedThreshold;
 	}
 }

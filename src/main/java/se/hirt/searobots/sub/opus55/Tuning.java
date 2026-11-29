@@ -41,4 +41,19 @@ final class Tuning {
 	boolean legacyEdgeCost = false;
 	/** Keep coasting (spent) torpedoes out of the enemy track and degenerate target motion out of launch orders. */
 	boolean phantomGuards = true;
+	/**
+	 * Trust the sonar's TORPEDO / SUBMARINE classification (blade-rate tonal and echo extent since
+	 * engine 0.1.4) and fall back to the speed estimate only for unclassified contacts. Fewer false
+	 * evasions, but no measurable difference in results (November 29), so off.
+	 */
+	boolean trustClassification = false;
+	/**
+	 * Only an unclassified contact can be a spent torpedo: since engine 0.1.4 a coasting torpedo
+	 * keeps its torpedo tonal, so a contact the sonar calls a submarine is one. Neutral, so off.
+	 */
+	boolean spentOnlyUnknown = false;
+	/** Torpedoes pitch up as steeply as the ground ahead requires (not a fixed 20 degrees). */
+	boolean torpedoClimb = true;
+	/** Torpedoes steer around shoals that reach almost to the surface. */
+	boolean torpedoShoals = true;
 }

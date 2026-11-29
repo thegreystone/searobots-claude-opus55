@@ -286,4 +286,45 @@ public final class Variants {
 			return t;
 		}
 	}
+
+	/** Trusts the sonar's classification (engine 0.1.4+); speed decides only for unclassified contacts. */
+	public static final class TrustClass extends Opus55Submarine {
+		public TrustClass() {
+			super(tuning());
+		}
+
+		private static Tuning tuning() {
+			var t = new Tuning();
+			t.trustClassification = true;
+			return t;
+		}
+	}
+
+	/** {@link TrustClass}, and only unclassified contacts may be taken for spent torpedoes. */
+	public static final class TrustClassSpent extends Opus55Submarine {
+		public TrustClassSpent() {
+			super(tuning());
+		}
+
+		private static Tuning tuning() {
+			var t = new Tuning();
+			t.trustClassification = true;
+			t.spentOnlyUnknown = true;
+			return t;
+		}
+	}
+
+	/** Torpedo terrain handling before November 29: a fixed 20 degree climb, no shoal avoidance. */
+	public static final class OldTorpedoTerrain extends Opus55Submarine {
+		public OldTorpedoTerrain() {
+			super(tuning());
+		}
+
+		private static Tuning tuning() {
+			var t = new Tuning();
+			t.torpedoClimb = false;
+			t.torpedoShoals = false;
+			return t;
+		}
+	}
 }

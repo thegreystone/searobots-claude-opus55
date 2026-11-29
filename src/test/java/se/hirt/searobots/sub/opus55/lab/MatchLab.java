@@ -17,6 +17,7 @@ import java.util.concurrent.Future;
 
 import se.hirt.searobots.api.MatchConfig;
 import se.hirt.searobots.api.SubmarineController;
+import se.hirt.searobots.api.TerrainMap;
 import se.hirt.searobots.api.Vec3;
 import se.hirt.searobots.api.VehicleConfig;
 import se.hirt.searobots.engine.ControllerLoader;
@@ -170,6 +171,7 @@ public final class MatchLab {
 			mySlot = swap ? 1 : 0;
 		}
 		var rec = new Recorder(mySlot, solo, config);
+		rec.terrain = world.terrain();
 		long t0 = System.nanoTime();
 		if (record != null) {
 			Path dir = Path.of(record);
@@ -342,6 +344,8 @@ public final class MatchLab {
 		final int mySlot;
 		final boolean solo;
 		final MatchConfig config;
+		/** Terrain of the match, for detonation diagnostics (may be null). */
+		TerrainMap terrain;
 		final List<String> events = new ArrayList<>();
 		final int[] launches = new int[2];
 		final int[] hitsOnEnemy = new int[2];
@@ -533,6 +537,9 @@ public final class MatchLab {
 					StringBuilder sb = new StringBuilder();
 					sb.append(String.format(Locale.ROOT, "%s T%d DETONATES (age %ds)", who(info.owner), t.id(),
 							(tick - info.launchTick) / 50));
+					if (terrain != null) {
+						sb.append(String.format(Locale.ROOT, " z %.0f floor %.0f", pos.z(), terrain.elevationAt(pos.x(), pos.y())));
+					}
 					for (int i = 0; i < n; i++) {
 						double hd = HullGeometry.distanceToHull(pos, subs.get(i));
 						int dmg = lastHp[i] - subs.get(i).hp();

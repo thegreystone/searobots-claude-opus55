@@ -44,8 +44,10 @@ final class ThreatBoard {
 	final List<Track> tracks = new ArrayList<>();
 	private final List<Track> lostOwn = new ArrayList<>();
 	/**
-	 * Torpedoes that ran out of fuel. The sonar classifies by speed, so a weapon coasting to a stop
-	 * turns into a slow "submarine" right where its torpedo track ends. Followed by continuity.
+	 * Torpedoes that ran out of fuel. A weapon coasting to a stop can turn into a slow
+	 * "submarine" right where its torpedo track ends (engine 0.1.3 classified by speed alone; since
+	 * 0.1.4 a coasting weapon keeps its torpedo tonal until it is too faint to classify). Followed by
+	 * continuity.
 	 */
 	private final List<Track> spent = new ArrayList<>();
 	/** Time of the last hostile detection (any track). */

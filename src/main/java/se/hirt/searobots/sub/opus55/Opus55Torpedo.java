@@ -18,6 +18,10 @@ import se.hirt.searobots.api.TorpedoOutput;
  * for target velocity; guidance steers for the lead-corrected intercept point (yaw and pitch
  * through an inverse model of the fin dynamics), and if the run is going to pass outside the
  * proximity fuse the warhead is fired at the closest point of approach.
+ * <p>
+ * A torpedo detonates on touching the seabed. Fired from deep water it climbs as steeply as the
+ * ground over the next ~12 s of run requires (along its heading and the heading it is turning
+ * toward), and it steers around shoals that reach almost to the surface.
  */
 public final class Opus55Torpedo implements TorpedoController {
 	private static final double DT = 0.02;
@@ -32,6 +36,7 @@ public final class Opus55Torpedo implements TorpedoController {
 	private static final double SUB_MAX_SPEED = 15.0;
 	private static final int HISTORY = 8;
 
+	private final Tuning tune;
 	private Mission m = new Mission();
 	private TerrainMap terrain;
 	private BattleArea area;
@@ -49,6 +54,15 @@ public final class Opus55Torpedo implements TorpedoController {
 	// Diagnostics read by development tools (no effect on behaviour)
 	String phase = "RUN";
 	double diagAimX, diagAimY;
+
+	public Opus55Torpedo() {
+		this(new Tuning());
+	}
+
+	/** The owner's tuning (read only; one instance per submarine). */
+	Opus55Torpedo(Tuning tuning) {
+		this.tune = tuning;
+	}
 
 	@Override
 	public void onLaunch(TorpedoLaunchContext context) {
@@ -161,10 +175,16 @@ public final class Opus55Torpedo implements TorpedoController {
 		if (area.distanceToBoundary(x, y) < 300) {
 			desiredHeading = Geo.bearing(x, y, 0, 0);
 		}
+		if (tune.torpedoShoals) {
+			desiredHeading = aroundShoals(x, y, heading, desiredHeading, speed);
+		}
 		double desiredPitch = Math.atan2(desiredZ - z, Math.max(hDist, track && range < 400 ? 25 : 150));
 		desiredPitch = Geo.clamp(desiredPitch, -Math.toRadians(40), Math.toRadians(40));
 		if (z < minZ + 4) {
 			desiredPitch = Math.max(desiredPitch, Math.toRadians(20));
+		}
+		if (tune.torpedoClimb) {
+			desiredPitch = Math.max(desiredPitch, climbPitch(x, y, z, heading, desiredHeading, speed));
 		}
 		steer(in, out, desiredHeading, desiredPitch, speed, heading, pitch);
 		out.publishDiagnostics(tgtX, tgtY, tgtZ, Math.atan2(tvx, tvy), Math.hypot(tvx, tvy), aimX, aimY, desiredZ,
@@ -212,7 +232,7 @@ public final class Opus55Torpedo implements TorpedoController {
 			if (c.range() <= 0) {
 				continue;
 			}
-			if (c.classification() == SonarContact.Classification.TORPEDO || c.estimatedSpeed() > 17.0) {
+			if (Opus55Submarine.isTorpedo(c, 17.0, tune.trustClassification)) {
 				continue;
 			}
 			double cz = Double.isFinite(c.estimatedDepth()) ? c.estimatedDepth() : m.tz;
@@ -302,6 +322,61 @@ public final class Opus55Torpedo implements TorpedoController {
 		kTime = t;
 		track = true;
 		fixes++;
+	}
+
+	/**
+	 * Pitch needed to stay clear of rising ground over the next ~12 s of run: the steepest climb
+	 * angle to a point 10 m above the floor, sampled along the current heading, the desired heading
+	 * and between them (a turning weapon runs over the ground it is turning toward). A fixed 20
+	 * degrees cannot out-climb a steep slope, and the pitch lags several seconds behind the planes,
+	 * so a little margin is added. Negative infinity when nothing ahead needs a climb (it never
+	 * limits a dive).
+	 */
+	private double climbPitch(double x, double y, double z, double heading, double desiredHeading, double speed) {
+		double look = Math.max(200, speed * 12);
+		double mid = heading + Geo.diff(desiredHeading, heading) / 2;
+		double need = Double.NEGATIVE_INFINITY;
+		for (double d = 20; d <= look; d += 20) {
+			double f = Math.max(elevation(x, y, heading, d),
+					Math.max(elevation(x, y, mid, d), elevation(x, y, desiredHeading, d)));
+			need = Math.max(need, Math.atan2(f + 10 - z, d));
+		}
+		return need <= 0 ? Double.NEGATIVE_INFINITY : Math.min(need + Math.toRadians(5), Math.toRadians(50));
+	}
+
+	/**
+	 * A shoal that reaches almost to the surface cannot be climbed over: if one lies on the desired
+	 * heading within ~12 s of run, take the nearest clear heading instead (trying the side the
+	 * weapon is already turning toward first). Unchanged if nothing nearby is clear.
+	 */
+	private double aroundShoals(double x, double y, double heading, double desiredHeading, double speed) {
+		double look = Math.max(200, speed * 12);
+		if (clearOfShoals(x, y, desiredHeading, look)) {
+			return desiredHeading;
+		}
+		double side = Geo.diff(heading, desiredHeading) >= 0 ? 1 : -1;
+		for (int step = 1; step <= 8; step++) {
+			for (double s : new double[] {side, -side}) {
+				double h = Geo.norm(desiredHeading + s * step * Math.toRadians(15));
+				if (clearOfShoals(x, y, h, look)) {
+					return h;
+				}
+			}
+		}
+		return desiredHeading;
+	}
+
+	private boolean clearOfShoals(double x, double y, double heading, double look) {
+		for (double d = 20; d <= look; d += 20) {
+			if (elevation(x, y, heading, d) > -10) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private double elevation(double x, double y, double heading, double d) {
+		return terrain.elevationAt(x + Math.sin(heading) * d, y + Math.cos(heading) * d);
 	}
 
 	/** Shallowest sea floor elevation ahead along the heading. */
