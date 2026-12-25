@@ -33,7 +33,11 @@ final class Tuning {
 	/** Evade until every live hostile track's weapon must have run dry (not per episode). */
 	boolean perTrackEndurance = true;
 	/** Silence (s) after which the search spreads away from where its pings found nothing (0 = never). */
-	double spreadSearchAfter = 0;
+	double spreadSearchAfter = 1500;
+	/** Urgent shots (enemy just pinged, or close): full speed, and turn away between the salvo's shots. */
+	boolean urgentRun = false;
+	/** While evading, slow down (to 10, not 7 m/s) only for terrain danger within 20 s (not 45 s). */
+	boolean fleeTerrainRisk = false;
 	/** Torpedoes per salvo. */
 	int salvoSize = 2;
 	/**

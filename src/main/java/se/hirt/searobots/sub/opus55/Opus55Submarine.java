@@ -396,7 +396,12 @@ public class Opus55Submarine implements SubmarineController {
 			if (urgent) {
 				shootable = rel < Math.toRadians(160);
 				desiredHeading = salvoLeft > 0 ? heading : Geo.norm(aimBearing + attackSide * Math.toRadians(125));
-				desiredSpeed = 10;
+				desiredSpeed = tune.urgentRun ? 15 : 10;
+				if (salvoLeft > 0 && tune.urgentRun) {
+					// The enemy has just found us and its answer may already be running: turn for
+					// the escape at once; the second torpedo turns back on its own.
+					desiredHeading = escapeHeading;
+				}
 			} else {
 				shootable = rel > Math.toRadians(tune.shootMinRel) && rel < Math.toRadians(160)
 						&& speed > tune.runOutMinSpeed;
@@ -499,8 +504,11 @@ public class Opus55Submarine implements SubmarineController {
 		double safeDepth = nav.safeDepth(x, y, desiredDepth);
 		// Broken terrain: when even the best path is unsafe, slow down to turn tighter and buy
 		// time to climb; a fast grounding is lethal.
-		if (nav.timeToDanger() < 45 && desiredSpeed > 7) {
-			desiredSpeed = 7;
+		// Outrunning a torpedo, every metre counts: brake only for an imminent grounding (the
+		// danger horizon also flags marginal clearances the boat sails past).
+		boolean fleeing = tune.fleeTerrainRisk && running;
+		if (nav.timeToDanger() < (fleeing ? 20 : 45) && desiredSpeed > 7) {
+			desiredSpeed = fleeing ? 10 : 7;
 			glide = false;
 		} else if (!running && nav.deviated() && Math.abs(Geo.diff(safeHeading, desiredHeading)) > Math.toRadians(50)
 				&& desiredSpeed > 10) {
