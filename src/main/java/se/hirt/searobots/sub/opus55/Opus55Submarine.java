@@ -48,7 +48,6 @@ public class Opus55Submarine implements SubmarineController {
 	}
 
 	private static final double DT = 0.02;
-	private static final double ESCAPE_TIME = 270;
 	private static final double ESCAPE_PROMISE_SPEED = 11;
 
 	private final Tuning tune;
@@ -81,6 +80,8 @@ public class Opus55Submarine implements SubmarineController {
 	private double evadeHeading;
 	private double evadeThreat = Double.NaN, evadeChosen = Double.NEGATIVE_INFINITY;
 	private double preferredDepth = -220;
+	/** Depth that best hears boats at the usual shallower depths (for a long fruitless search). */
+	private double bandDepth = -110;
 	private double searchX = Double.NaN, searchY = Double.NaN, searchSince;
 	private double sideSign = 1;
 	private double lastEnemySe = Double.NaN;
@@ -88,6 +89,7 @@ public class Opus55Submarine implements SubmarineController {
 	private double enemyPingBearing = Double.NaN;
 	private boolean freshEnemyPing;
 	private double lastPingEscape = Double.NEGATIVE_INFINITY;
+	private double lastPingResponse = Double.NEGATIVE_INFINITY;
 	private double escapeHeading;
 	private double lostX, lostY, lostVx, lostVy;
 	private double lostTime = Double.NEGATIVE_INFINITY;
@@ -100,12 +102,18 @@ public class Opus55Submarine implements SubmarineController {
 	private double lastPreEvade = Double.NEGATIVE_INFINITY;
 	private double enemyRlTime = Double.NEGATIVE_INFINITY;
 	private double attackSide = 1;
+	/** Firing envelope's outer limit for the current target (m). */
+	private double fireMaxNow = 2750;
+	private double recedingFireMax = Double.MAX_VALUE;
 	private double stuckSince = Double.NaN, backOffUntil = Double.NEGATIVE_INFINITY;
 	private double lastBackOff = Double.NEGATIVE_INFINITY;
 
 	// Diagnostics for development tools (read by tests; no effect on behaviour)
 	double diagDesiredHeading, diagSafeHeading, diagSafeDepth, diagDesiredSpeed;
 	String diagFixSource = "";
+	String diagShot = "";
+	int diagTorpsLeft;
+	double diagLastSalvo;
 	boolean diagSonar;
 	String diagContacts = "";
 
@@ -116,6 +124,8 @@ public class Opus55Submarine implements SubmarineController {
 	/** Development tools evaluate tactical variants through this constructor. */
 	Opus55Submarine(Tuning tuning) {
 		this.tune = tuning;
+		enemy.tmaChi2Max = tuning.tmaChi2Max;
+		enemy.tmaChi2Ref = tuning.tmaChi2Ref;
 	}
 
 	@Override
@@ -144,16 +154,62 @@ public class Opus55Submarine implements SubmarineController {
 		enemy.reset();
 		mode = Mode.SEARCH;
 		t = 0;
-		preferredDepth = choosePreferredDepth(context.thermalLayers());
+		preferredDepth = switch (tune.depthMode) {
+		case 1 -> tune.fixedDepth;
+		case 2 -> enemyBandDepth(context.thermalLayers());
+		default -> choosePreferredDepth(context.thermalLayers());
+		};
+		bandDepth = enemyBandDepth(context.thermalLayers());
+	}
+
+	/**
+	 * The depth that hears (and is heard by) boats at the usual 60-140 m best: a sound path that crosses a
+	 * thermocline loses 5-12 dB, one that stays on the same side gains 2 dB, and a path high above the
+	 * sea floor clears more ridges. Out of the surface noise band, a little deep rather than shallow.
+	 */
+	private static double enemyBandDepth(List<ThermalLayer> layers) {
+		double best = -110, bestScore = Double.MAX_VALUE;
+		for (double d = -70; d >= -180; d -= 5) {
+			double score = 0;
+			for (double e = -60; e >= -140; e -= 20) {
+				score += layerLossDb(d, e, layers);
+			}
+			score += Math.abs(d + 110) * 0.01;
+			if (score < bestScore) {
+				bestScore = score;
+				best = d;
+			}
+		}
+		return best;
+	}
+
+	/** Thermocline loss (dB) between two depths, as in the engine's sound model. */
+	static double layerLossDb(double z1, double z2, List<ThermalLayer> layers) {
+		double loss = 0;
+		for (ThermalLayer l : layers) {
+			double top = l.top(), bottom = l.bottom();
+			boolean above1 = z1 > top, below1 = z1 < bottom, above2 = z2 > top, below2 = z2 < bottom;
+			double cross = Math.clamp(3 + 0.5 * l.gradient(), 5, 12);
+			if ((above1 && above2) || (below1 && below2)) {
+				loss -= 2;
+			} else if (above1 != above2 && below1 != below2) {
+				loss += cross;
+			} else if (l.thickness() < 1) {
+				loss += cross;
+			} else {
+				loss += cross * Math.abs(Math.clamp(z1, bottom, top) - Math.clamp(z2, bottom, top)) / l.thickness();
+			}
+		}
+		return loss;
 	}
 
 	/** Below the deepest thermocline when possible (quieter to listeners above), never too deep. */
-	private static double choosePreferredDepth(List<ThermalLayer> layers) {
-		double depth = -220;
+	private double choosePreferredDepth(List<ThermalLayer> layers) {
+		double depth = tune.deepBase;
 		for (ThermalLayer l : layers) {
-			depth = Math.min(depth, l.bottom() - 40);
+			depth = Math.min(depth, l.bottom() - tune.deepBelowLayer);
 		}
-		return Math.max(depth, -330);
+		return Math.max(depth, tune.deepMax);
 	}
 
 	@Override
@@ -215,7 +271,11 @@ public class Opus55Submarine implements SubmarineController {
 			} else {
 				evadeUntil = Math.max(evadeUntil, until);
 			}
-			double threat = threats.hostileBearing;
+			double threat = switch (tune.evadeThreatPick) {
+			case 1 -> threats.primaryHostileBearing(t);
+			case 2 -> threats.loudestHostileBearing(t);
+			default -> threats.hostileBearing;
+			};
 			if (!tune.evadeCourse) {
 				evadeHeading = Geo.norm(threat + Math.PI);
 			} else if (Double.isNaN(evadeThreat) || t - evadeChosen > 5
@@ -240,13 +300,14 @@ public class Opus55Submarine implements SubmarineController {
 		if (mode == Mode.EVADE && t > evadeUntil) {
 			setMode(enemy.valid ? Mode.STALK : Mode.SEARCH);
 		}
-		if (mode == Mode.ESCAPE && t - modeSince > ESCAPE_TIME) {
+		if (mode == Mode.ESCAPE && t - modeSince > tune.escapeTime) {
 			setMode(enemy.valid ? Mode.STALK : Mode.SEARCH);
 		}
 		// A first enemy ping after a silence means it now knows where we are: shoot back if we
 		// can, otherwise leave. (Some opponents ping constantly; only a fresh one is news.)
 		if (t - enemyPingTime < 0.05 && freshEnemyPing && mode != Mode.EVADE && mode != Mode.ESCAPE
-				&& mode != Mode.ATTACK && (!enemy.valid || enemyRange < 3500)) {
+				&& mode != Mode.ATTACK && (!enemy.valid || enemyRange < tune.pingResponseRange)) {
+			lastPingResponse = t;
 			boolean canShoot = self.torpedoesRemaining() > 0 && t - lastSalvo > 30
 					&& (!enemy.valid || enemyRange < tune.fireMax + 1000);
 			if (tune.pingResponse == 1) {
@@ -269,8 +330,25 @@ public class Opus55Submarine implements SubmarineController {
 			setMode(Mode.SEARCH);
 		}
 		boolean armed = self.torpedoesRemaining() > 0 && t - lastSalvo > salvoCooldown();
+		diagTorpsLeft = self.torpedoesRemaining();
+		diagLastSalvo = lastSalvo;
+		// A fast-running enemy is deaf to our launch and to the torpedo until it is close, and is about
+		// to start its own attack: engage it from further out.
+		boolean fastEnemy = tune.fastEnemySpeed > 0 && enemy.valid && enemy.velocityKnown
+				&& enemy.speed() > tune.fastEnemySpeed;
+		double attackTrigger = fastEnemy ? tune.fastAttackTrigger : tune.attackTrigger;
+		fireMaxNow = fastEnemy ? tune.fastFireMax : tune.fireMax;
+		// A target running away from us only has to keep going when it hears the torpedo; one heading
+		// our way has to turn round first. Shoot at a receding target only from closer in.
+		recedingFireMax = Double.MAX_VALUE;
+		if (tune.aspectLimit < 180 && enemy.valid && enemy.velocityKnown && enemy.speed() > tune.aspectMinSpeed
+				&& Math.abs(Geo.diff(enemy.heading(), Geo.bearing(enemy.x, enemy.y, x, y))) > Math
+						.toRadians(tune.aspectLimit)) {
+			recedingFireMax = tune.aspectFireMax;
+			attackTrigger = Math.min(attackTrigger, tune.aspectFireMax - 300);
+		}
 		if (mode == Mode.STALK && armed && enemy.valid && enemyRange > tune.fireMin + 100
-				&& enemyRange < tune.attackTrigger) {
+				&& enemyRange < attackTrigger) {
 			setMode(Mode.ATTACK);
 		}
 		if (mode == Mode.ATTACK && t == modeSince) {
@@ -347,7 +425,13 @@ public class Opus55Submarine implements SubmarineController {
 			desiredHeading = Geo.norm(nav.headingToward(x, y, searchX, searchY, t) + weave);
 			// Long silence: a ping to find a quiet enemy (it may answer, so not too often).
 			double silence = t - Math.max(lostTime, 0);
-			if (t > 600 && silence > 480 && t - lastPing > 360) {
+			// Deep water hides us, but ridges and the thermocline then hide a shallow enemy too
+			// (even its pings): after a long silence, listen from its depth band instead.
+			if (tune.shallowSearchAfter > 0 && silence > tune.shallowSearchAfter) {
+				desiredDepth = bandDepth;
+			}
+			double gap = silence > tune.latePingSilence ? tune.latePingGap : 360;
+			if (t > 600 && silence > 480 && t - lastPing > gap) {
 				wantPing = true;
 			}
 		}
@@ -422,12 +506,13 @@ public class Opus55Submarine implements SubmarineController {
 				setMode(Mode.STALK); // could not line up a shot
 				break;
 			}
-			if (salvoLeft == 0 && fresh && (enemyRange < tune.fireMin || enemyRange > tune.fireMax)) {
+			double fireMaxHere = urgent ? Math.max(fireMaxNow, tune.urgentFireMax) : Math.min(fireMaxNow, recedingFireMax);
+			if (salvoLeft == 0 && fresh && (enemyRange < tune.fireMin || enemyRange > fireMaxHere)) {
 				setMode(Mode.STALK);
 				break;
 			}
 			if (solution && shootable && salvoLeft == 0 && t - lastSalvo > salvoCooldown()
-					&& enemyRange > tune.fireMin && enemyRange < tune.fireMax) {
+					&& enemyRange > tune.fireMin && enemyRange < fireMaxHere) {
 				// After the salvo: put the enemy astern and run before its answer arrives.
 				double away = Geo.norm(enemyBearing + Math.PI);
 				escapeHeading = away;
@@ -460,6 +545,13 @@ public class Opus55Submarine implements SubmarineController {
 					&& enemy.sigma < tune.evadeShotSigma && enemyRange > tune.fireMin
 					&& enemyRange < tune.evadeShotMaxRange) {
 				startSalvo(self, x, y, enemyRange, evadeHeading);
+			} else if (tune.evadePing && salvoLeft == 0 && self.torpedoesRemaining() > 0 && t - lastSalvo > 30
+					&& threats.ownInWater(t) == 0 && threats.anyHostileRecently(t, 2.0) && enemy.valid
+					&& (enemy.sigma > 300 || enemy.fixAge(t) > 30) && enemyRange < tune.evadeShotMaxRange + 1500
+					&& t - lastPing > 30) {
+				// It knows where we are anyway: a ping costs nothing and turns a vague track into a
+				// fix the snap shot can use.
+				wantPing = true;
 			}
 		}
 		}
@@ -504,6 +596,9 @@ public class Opus55Submarine implements SubmarineController {
 		double safeHeading = nav.safeHeading(in.tick(), x, y, z, heading, self.velocity().angular().z(), speed,
 				desiredHeading);
 		double safeDepth = nav.safeDepth(x, y, desiredDepth);
+		if (tune.turnAwayFromThreat) {
+			safeHeading = turnAwayFromThreat(x, y, heading, safeHeading, fleeThreat(desiredHeading));
+		}
 		// Broken terrain: when even the best path is unsafe, slow down to turn tighter and buy
 		// time to climb; a fast grounding is lethal.
 		// Outrunning a torpedo, every metre counts: brake only for an imminent grounding (the
@@ -516,8 +611,15 @@ public class Opus55Submarine implements SubmarineController {
 				&& desiredSpeed > 10) {
 			desiredSpeed = 10;
 		}
+		// A big course change at gliding speed takes minutes (the rudder needs flow), with the
+		// contact sliding through the deaf arc astern: power through it.
+		if (tune.turnPowerSpeed > 0 && (mode == Mode.STALK || mode == Mode.SEARCH)
+				&& Math.abs(Geo.diff(safeHeading, heading)) > Math.toRadians(tune.turnPowerAngle)) {
+			glide = false;
+			desiredSpeed = Math.max(desiredSpeed, tune.turnPowerSpeed);
+		}
 		if (glide) {
-			helm.glide(2.4, 4.8);
+			helm.glide(tune.glideLow, tune.glideHigh);
 		}
 		helm.steer(in, safeHeading, safeDepth, desiredSpeed, glide);
 		helm.apply(out);
@@ -563,6 +665,42 @@ public class Opus55Submarine implements SubmarineController {
 			out.setSternPlanes(0);
 			out.setStatus("BACK OFF");
 		}
+	}
+
+	/** Bearing of the threat we are running from, or NaN when not running. */
+	private double fleeThreat(double desiredHeading) {
+		if (mode == Mode.EVADE) {
+			return Double.isNaN(evadeThreat) ? threats.hostileBearing : evadeThreat;
+		}
+		if (mode == Mode.ESCAPE || (mode == Mode.ATTACK && desiredHeading == escapeHeading)) {
+			return Geo.norm(escapeHeading + Math.PI);
+		}
+		return Double.NaN;
+	}
+
+	/**
+	 * Turning about to run: the shorter way round can swing the bow across the threat's bearing, so
+	 * the boat first closes on it at full speed. When the other way is not much longer, take it and
+	 * keep the threat on the quarter that is already turning away.
+	 */
+	private double turnAwayFromThreat(double x, double y, double heading, double command, double threat) {
+		if (Double.isNaN(threat)) {
+			return command;
+		}
+		double err = Geo.diff(command, heading);
+		double rel = Geo.diff(threat, heading);
+		boolean sweeps = Math.signum(rel) == Math.signum(err) && Math.abs(rel) < Math.abs(err);
+		if (!sweeps || Math.abs(err) < Math.toRadians(135)) {
+			return command;
+		}
+		double dir = -Math.signum(err);
+		// The long way round must have water to turn in.
+		for (int k = 1; k <= 3; k++) {
+			if (nav.runLength(x, y, Geo.norm(heading + dir * Math.toRadians(45 * k)), 1200, 600, -70) < 900) {
+				return command;
+			}
+		}
+		return Geo.norm(heading + dir * Math.toRadians(150));
 	}
 
 	/**
@@ -639,10 +777,15 @@ public class Opus55Submarine implements SubmarineController {
 		nextShot = t;
 		lastSalvo = t;
 		egressHeading = egress;
+		diagShot = mode + " estR=" + Math.round(enemyRange) + " sig=" + Math.round(enemy.sigma) + " fixAge="
+				+ Math.round(t - enemy.fixTime) + " brgAge=" + Math.round(t - enemy.bearingTime) + " tmaAge="
+				+ Math.round(t - enemy.tmaTime) + " chi2=" + Math.round(enemy.tma.chi2 * 100) / 100.0 + " tmaR="
+				+ Math.round(Geo.dist(x, y, enemy.tma.x, enemy.tma.y)) + " tsr=" + Math.round(enemy.tma.sigmaRange)
+				+ " n=" + enemy.tma.samples();
 	}
 
 	private double salvoCooldown() {
-		return 150;
+		return tune.salvoCooldown;
 	}
 
 	private int salvoSize() {
@@ -766,7 +909,8 @@ public class Opus55Submarine implements SubmarineController {
 		m.spread = shot == 0 ? 0 : (shot % 2 == 1 ? 150 : -150);
 		double bearing = Geo.bearing(x, y, aimX, aimY);
 		out.launchTorpedo(new TorpedoLaunchCommand(bearing, 0, 5.0, m.encode()));
-		threats.addOwn(t, x, y, self.pose().heading(), bearing, Math.max(self.surgeSpeed(), 0) + 2);
+		threats.addOwn(t, x, y, self.pose().heading(), bearing, Math.max(self.surgeSpeed(), 0) + 2,
+				tune.ownYawModel ? self.velocity().angular().z() : Double.NaN);
 	}
 
 	private void processSonar(SubmarineInput in, double x, double y, double z) {
@@ -861,7 +1005,8 @@ public class Opus55Submarine implements SubmarineController {
 		}
 		if (sub != null && sub.signalExcess() > 85) {
 			// Only an active ping is this loud: the enemy now knows where we are.
-			freshEnemyPing = t - enemyPingTime > 90;
+			freshEnemyPing = tune.pingRespondGap > 0 ? t - lastPingResponse > tune.pingRespondGap
+					: t - enemyPingTime > 90;
 			enemyPingTime = t;
 			enemyPingBearing = sub.bearing();
 		}

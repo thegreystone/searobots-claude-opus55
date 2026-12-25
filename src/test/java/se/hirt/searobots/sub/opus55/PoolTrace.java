@@ -78,6 +78,10 @@ public final class PoolTrace {
 					boolean evReal = false;
 					final boolean stats = o.containsKey("evstats");
 					final Map<Integer, Double> prevD = new HashMap<>();
+					final Map<String, Double> ownHos = new HashMap<>();
+					double lastOwnHosPrint = -1e9;
+					double endT;
+					int endMyHp = -1, endOppHp = -1;
 
 					@Override
 					public void onTick(long tick, List<SubmarineSnapshot> subs, List<TorpedoSnapshot> torps) {
@@ -87,6 +91,9 @@ public final class PoolTrace {
 						}
 						SubmarineSnapshot a = subs.get(meIdx), b = subs.get(1 - meIdx);
 						int meId = a.id();
+						endT = t;
+						endMyHp = a.hp();
+						endOppHp = b.hp();
 						for (TorpedoSnapshot tp : torps) {
 							SubmarineSnapshot victim = tp.ownerId() == meId ? b : a;
 							double d = dist(tp.pose().position().x(), tp.pose().position().y(), tp.pose().position().z(),
@@ -95,10 +102,19 @@ public final class PoolTrace {
 							if (!lastTorp.containsKey(tp.id())) {
 								lastTorp.put(tp.id(), "");
 								if (t >= from && t <= to) {
-									out.printf(Locale.ROOT, "[%s] LAUNCH #%d by %s at (%.0f,%.0f,%.0f) hdg=%.0f%n", ts(t), tp.id(),
-											tp.ownerId() == meId ? "ME" : "OPP", tp.pose().position().x(),
-											tp.pose().position().y(), tp.pose().position().z(),
-											Math.toDegrees(tp.pose().heading()));
+									var pa = a.pose().position();
+									var pb = b.pose().position();
+									double brg = Math.atan2(pb.x() - pa.x(), pb.y() - pa.y());
+									double rel = Math.toDegrees(Math.abs(Math.atan2(Math.sin(a.pose().heading() - brg),
+											Math.cos(a.pose().heading() - brg))));
+									out.printf(Locale.ROOT, "[%s] LAUNCH #%d by %s at (%.0f,%.0f,%.0f) hdg=%.0f | r=%.0f myMode=%s mySpd=%.1f myRelToOpp=%.0f myR=%.0f oppAsp=%.0f oppSpd=%.1f %s%n",
+											ts(t), tp.id(), tp.ownerId() == meId ? "ME" : "OPP", tp.pose().position().x(),
+											tp.pose().position().y(), tp.pose().position().z(), Math.toDegrees(tp.pose().heading()),
+											Math.hypot(pa.x() - pb.x(), pa.y() - pb.y()), me.mode(), a.speed(), rel,
+											Math.hypot(pa.x(), pa.y()),
+											Math.toDegrees(Math.abs(Math.atan2(Math.sin(b.pose().heading() - (brg + Math.PI)),
+													Math.cos(b.pose().heading() - (brg + Math.PI))))),
+											b.speed(), tp.ownerId() == meId ? me.diagShot : oppLaunchState(me, a, t));
 								}
 							}
 							if (!stats && (!tp.alive() || tp.detonated()) && !"dead".equals(lastTorp.get(tp.id()))) {
@@ -107,6 +123,40 @@ public final class PoolTrace {
 										ts(t), tp.id(), tp.ownerId() == meId ? "ME" : "OPP", tp.detonated(),
 										tp.pose().position().x(), tp.pose().position().y(), tp.pose().position().z(), d,
 										minDist.get(tp.id()), tp.fuelRemaining(), tp.hp());
+							}
+						}
+						if (o.containsKey("ownhos") && ((long) (t * 50)) % 25 == 0) {
+							// Ground truth for each hostile-flagged track: the torpedo nearest its bearing.
+							var pa = a.pose().position();
+							for (ThreatBoard.Track tr : me.threatBoard().tracks) {
+								if (!tr.hostile) {
+									continue;
+								}
+								double bestOff = 1e9;
+								boolean mine = false;
+								for (TorpedoSnapshot tp : torps) {
+									if (!tp.alive() || tp.detonated()) {
+										continue;
+									}
+									var p = tp.pose().position();
+									double brg = Math.atan2(p.x() - pa.x(), p.y() - pa.y());
+									double off = Math.abs(Math.atan2(Math.sin(brg - tr.bearing), Math.cos(brg - tr.bearing)));
+									if (off < bestOff) {
+										bestOff = off;
+										mine = tp.ownerId() == meId;
+									}
+								}
+								String k = bestOff > Math.toRadians(10) ? "none" : mine ? "own" : "enemy";
+								ownHos.merge(k, 0.5, Double::sum);
+								if (k.equals("own") && t - lastOwnHosPrint > 10) {
+									lastOwnHosPrint = t;
+									double sinceLaunch = 1e9;
+									for (var ow : me.threatBoard().own) {
+										sinceLaunch = Math.min(sinceLaunch, tr.firstSeen - ow.launchTime >= 0 ? tr.firstSeen - ow.launchTime : 1e9);
+									}
+									out.printf(Locale.ROOT, "OWNHOS %s t=%s mode=%s brg=%.0f age=%.0f bornAfterLaunch=%.0f upd=%d cls=%b%n", opp, ts(t),
+											me.mode(), Math.toDegrees(tr.bearing), t - tr.firstSeen, sinceLaunch, tr.updates, tr.classified);
+								}
 							}
 						}
 						if (stats) {
@@ -126,6 +176,7 @@ public final class PoolTrace {
 							}
 							var m = me.mode();
 							if (m == Opus55Submarine.Mode.EVADE && lastMode != Opus55Submarine.Mode.EVADE) {
+								out.printf(Locale.ROOT, "EVSTART %s t=%s from=%s%n", opp, ts(t), lastMode);
 								evStart = t;
 								evMinD = 1e9;
 								evReal = false;
@@ -179,6 +230,8 @@ public final class PoolTrace {
 						}
 						if (me.diagSonar) {
 							sb.append(" | C:").append(me.diagContacts);
+							sb.append(" | F:").append(me.diagFixSource);
+							me.diagFixSource = "";
 						}
 						out.println(sb);
 						for (TorpedoSnapshot tp : torps) {
@@ -198,9 +251,23 @@ public final class PoolTrace {
 
 					@Override
 					public void onMatchEnd() {
+						out.printf(Locale.ROOT, "RESULT t=%.0f myHp=%d oppHp=%d %s%n", endT, endMyHp, endOppHp,
+								endMyHp > 0 && endOppHp <= 0 ? "WIN" : endMyHp <= 0 && endOppHp > 0 ? "LOSS" : endMyHp <= 0 ? "MK" : "TIMEOUT");
+						if (o.containsKey("ownhos")) {
+							out.printf(Locale.ROOT, "HOSSEC %s own=%.0f enemy=%.0f none=%.0f%n", opp, ownHos.getOrDefault("own", 0.0),
+									ownHos.getOrDefault("enemy", 0.0), ownHos.getOrDefault("none", 0.0));
+						}
 					}
 				});
 		out.println("END");
+	}
+
+	static String oppLaunchState(Opus55Submarine me, SubmarineSnapshot a, double t) {
+		var e = me.enemyTrack();
+		var p = a.pose().position();
+		return "trk=" + e.valid + " sig=" + Math.round(e.sigma) + " estR="
+				+ (e.valid ? Math.round(Math.hypot(e.x - p.x(), e.y - p.y())) : -1) + " own="
+				+ me.threatBoard().ownInWater(t) + " left=" + me.diagTorpsLeft + " sinceSalvo=" + Math.round(t - me.diagLastSalvo);
 	}
 
 	static double dist(double x, double y, double z, SubmarineSnapshot s) {

@@ -50,6 +50,10 @@ public final class Opus55Torpedo implements TorpedoController {
 	private final double[] hT = new double[HISTORY], hX = new double[HISTORY], hY = new double[HISTORY];
 	private int hN, hHead;
 	private boolean detonated;
+	// Passive homing: last active fix time, passive contact bearing and its rate
+	private double kTimeActive = -100;
+	private double lastPassive = -100, passiveBrg = Double.NaN, passiveRate;
+	private boolean pinged;
 
 	// Diagnostics read by development tools (no effect on behaviour)
 	String phase = "RUN";
@@ -92,10 +96,19 @@ public final class Opus55Torpedo implements TorpedoController {
 		double speed = in.speed();
 		out.setThrottle(1.0);
 
+		boolean quiet = false, held = false;
 		if (t >= m.holdoff) {
 			processActive(in, x, y, z, t);
-			if (in.activeSonarCooldownTicks() == 0) {
+			if (tune.torpedoPassive && !pinged) {
+				held = processPassive(in, x, y, t) && Double.isFinite(passiveBrg);
+				double pr = predictedRange(x, y, t);
+				// Silent while homing on a held passive bearing, and for the first part of the run
+				// (clear of our own boat) on the launch estimate alone.
+				quiet = pr > tune.torpedoPingRange && (held || t < tune.torpedoSilentRun);
+			}
+			if (!quiet && in.activeSonarCooldownTicks() == 0) {
 				out.activeSonarPing();
+				pinged = true;
 			}
 		}
 
@@ -144,12 +157,26 @@ public final class Opus55Torpedo implements TorpedoController {
 		} else {
 			phase = t < m.holdoff ? "RUN" : "SEEK";
 		}
+		if (quiet && held) {
+			// Silent run on a passive bearing: hold a collision course (lead angle from the
+			// line-of-sight rate) so the target never hears a ping until it is too late to turn.
+			phase = "PASSIVE";
+			double r = Math.max(range, 50);
+			var vel = in.velocity().linear();
+			double nx = Math.cos(passiveBrg), ny = -Math.sin(passiveBrg);
+			double vmn = vel.x() * nx + vel.y() * ny;
+			double vtn = r * passiveRate + vmn;
+			double lead = Math.asin(Geo.clamp(vtn / Math.max(speed, 10), -0.8, 0.8));
+			double h = Geo.norm(passiveBrg + lead);
+			aimX = x + Math.sin(h) * r;
+			aimY = y + Math.cos(h) * r;
+		}
 		diagAimX = aimX;
 		diagAimY = aimY;
 		out.publishTarget(tgtX, tgtY, tgtZ);
 
 		// Closest point of approach detonation; the proximity fuse handles anything closer.
-		if (track && !detonated && age < 1.5 && range < 45) {
+		if (track && !detonated && age < 1.5 && t - kTimeActive < 1.5 && range < 45) {
 			var vel = in.velocity().linear();
 			double wx = tvx - vel.x(), wy = tvy - vel.y(), wz = -vel.z();
 			double tc = Geo.timeOfClosestApproach(rx, ry, rz, wx, wy, wz);
@@ -214,12 +241,13 @@ public final class Opus55Torpedo implements TorpedoController {
 			return;
 		}
 		double predX, predY, gate;
-		boolean locked = track && t - kTime < 6;
+		boolean locked = track && t - kTimeActive < 6;
 		if (track) {
 			double age = t - kTime;
 			predX = kx + kvx * age;
 			predY = ky + kvy * age;
-			gate = 90 + 16 * age;
+			// A passive-only track knows the bearing, not the range.
+			gate = kTimeActive > -50 ? 90 + 16 * (t - kTimeActive) : m.tu + 350 + Math.min(10.0 * t, 700);
 		} else {
 			predX = m.tx + m.tvx * t;
 			predY = m.ty + m.tvy * t;
@@ -320,8 +348,87 @@ public final class Opus55Torpedo implements TorpedoController {
 		ky = by;
 		kz = bz;
 		kTime = t;
+		kTimeActive = t;
 		track = true;
 		fixes++;
+	}
+
+	/**
+	 * Passive homing while the target cannot hear us: a boat running fast drowns a torpedo's own
+	 * noise in its self-noise, but not the torpedo's pings. Takes the passive contact nearest the
+	 * predicted bearing (never one toward our owner), slides the estimate onto that bearing at the
+	 * predicted range and keeps the line-of-sight rate for a collision course. Returns true to stay
+	 * silent: a contact is held and the predicted range is still beyond the terminal ping range.
+	 */
+	private boolean processPassive(TorpedoInput in, double x, double y, double t) {
+		double predX, predY;
+		if (track) {
+			double age = t - kTime;
+			predX = kx + kvx * age;
+			predY = ky + kvy * age;
+		} else {
+			predX = m.tx + m.tvx * t;
+			predY = m.ty + m.tvy * t;
+		}
+		double predRange = Math.max(Geo.dist(x, y, predX, predY), 1);
+		double predBrg = Geo.bearing(x, y, predX, predY);
+		double ownX = m.ownerX(t), ownY = m.ownerY(t);
+		double ownBrg = Geo.bearing(x, y, ownX, ownY);
+		double ownDist = Geo.dist(x, y, ownX, ownY);
+		double posSigma = kTimeActive > -50 ? 60 + 12 * (t - kTimeActive)
+				: (t - lastPassive < 3 ? 150 : m.tu + 200 + 8 * t);
+		double gate = Math.min(Math.atan2(posSigma, predRange) + Math.toRadians(6), Math.toRadians(50));
+		SonarContact best = null;
+		double bestOff = Double.MAX_VALUE;
+		for (SonarContact c : in.sonarContacts()) {
+			if (c.classification() == SonarContact.Classification.TORPEDO
+					|| (c.classification() == SonarContact.Classification.UNKNOWN && c.estimatedSpeed() > 19)) {
+				continue;
+			}
+			double off = Math.abs(Geo.diff(c.bearing(), predBrg));
+			if (off > gate) {
+				continue;
+			}
+			if (ownDist < tune.torpedoOwnerClear
+					|| (ownDist < predRange + 600 && Math.abs(Geo.diff(c.bearing(), ownBrg)) < Math.toRadians(30))) {
+				continue; // could be our own boat
+			}
+			if (off < bestOff) {
+				bestOff = off;
+				best = c;
+			}
+		}
+		if (best == null) {
+			return t - lastPassive < 1.0;
+		}
+		double b = best.bearing();
+		if (t - lastPassive < 0.5 && Double.isFinite(passiveBrg)) {
+			double dt = t - lastPassive;
+			double rate = Geo.diff(b, passiveBrg) / Math.max(dt, DT);
+			passiveRate += (rate - passiveRate) * Math.min(1, dt / tune.torpedoPassiveRateTau);
+		} else {
+			passiveRate = 0;
+		}
+		passiveBrg = b;
+		lastPassive = t;
+		// The estimate slides onto the bearing; its range keeps coasting on the predicted motion.
+		kx = x + Math.sin(b) * predRange;
+		ky = y + Math.cos(b) * predRange;
+		if (!track) {
+			kvx = m.tvx;
+			kvy = m.tvy;
+		}
+		kTime = t;
+		track = true;
+		return true;
+	}
+
+	private double predictedRange(double x, double y, double t) {
+		if (track) {
+			double age = t - kTime;
+			return Geo.dist(x, y, kx + kvx * age, ky + kvy * age);
+		}
+		return Geo.dist(x, y, m.tx + m.tvx * t, m.ty + m.tvy * t);
 	}
 
 	/**

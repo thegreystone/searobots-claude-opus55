@@ -32,6 +32,8 @@ final class BearingTma {
 	/** One-sigma uncertainty along our line of sight (range) and across it (metres). */
 	double sigmaRange, sigmaCross;
 	double solvedAt = Double.NEGATIVE_INFINITY;
+	/** Weighted mean of the squared normalized bearing residuals of the last solution (1 = as expected). */
+	double chi2;
 	/** Why the last solve failed (diagnostics only). */
 	String failure = "";
 
@@ -151,12 +153,31 @@ final class BearingTma {
 			vx *= 15 / sp;
 			vy *= 15 / sp;
 		}
+		chi2 = residualChi2(now, th);
 		sigmaRange = Math.sqrt(Math.max(varRange, 0));
 		sigmaCross = Math.sqrt(Math.max(varCross, 0));
 		solvedAt = now;
 		valid = true;
 		failure = "";
 		return true;
+	}
+
+	private double residualChi2(double now, double[] th) {
+		double c = 0, wsum = 0;
+		for (int i = 0; i < n; i++) {
+			double age = now - ts[i];
+			if (age > WINDOW || age < 0) {
+				continue;
+			}
+			double tau = -age;
+			double pred = Math.atan2(th[0] + th[2] * tau - xs[i], th[1] + th[3] * tau - ys[i]);
+			double r = Geo.diff(bs[i], pred);
+			double s = sigs[i] * INFLATION;
+			double w = Math.exp(-age / FADE);
+			c += w * r * r / (s * s);
+			wsum += w;
+		}
+		return wsum > 0 ? c / wsum : 0;
 	}
 
 	private double cost(double now, double[] th, double ox, double oy, double priorRange, double rangePriorSigma) {

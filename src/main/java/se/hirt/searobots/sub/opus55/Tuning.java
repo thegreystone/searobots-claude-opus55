@@ -42,6 +42,34 @@ final class Tuning {
 	boolean hugEdge = false;
 	/** Apply {@link #fleeTerrainRisk} also while escaping after our own salvo. */
 	boolean escapeTerrainRisk = false;
+	/**
+	 * Cruising depth policy: 0 below the deepest thermocline (stealthy, but terrain and the layer then
+	 * hide shallow enemies too), 1 a fixed depth ({@link #fixedDepth}), 2 the band most enemies use
+	 * (same side of the layers as depths of 60-140 m).
+	 */
+	int depthMode = 0;
+	/** Cruising depth (m, negative) for depth mode 1. */
+	double fixedDepth = -110;
+	/** Depth mode 0: depth without layers, margin below the deepest layer, and deepest allowed (m). */
+	double deepBase = -220, deepBelowLayer = 40, deepMax = -330;
+	/** Silence (s) in search after which we cruise in the enemies' usual depth band to hear them (0 = never). */
+	double shallowSearchAfter = 0;
+	/** Search silence (s) after which search pings come every {@link #latePingGap} seconds instead of 360. */
+	double latePingSilence = 1e9, latePingGap = 360;
+	/** Predict our own torpedoes' first seconds with the swing they inherit from a turning boat. */
+	boolean ownYawModel = false;
+	/** Turning about to run, go the way that does not swing the bow across the threat (if not much longer). */
+	boolean turnAwayFromThreat = false;
+	/** Stalking or searching, turn under power at this speed (0 = glide) when the turn exceeds the angle (deg). */
+	double turnPowerSpeed = 0, turnPowerAngle = 70;
+	/** Which hostile track the evasion runs from: 0 the latest heard, 1 the longest held, 2 the loudest. */
+	int evadeThreatPick = 0;
+	/** Enemy speed (m/s) above which it counts as fast (0 = never), and the attack and firing ranges then. */
+	double fastEnemySpeed = 0, fastAttackTrigger = 3200, fastFireMax = 3500;
+	/** Least time (s) between salvos, and how long (s) we run after one. */
+	double salvoCooldown = 150, escapeTime = 270;
+	/** Gliding speed band (m/s): coast down to the low speed, power up to the high one. */
+	double glideLow = 2.4, glideHigh = 4.8;
 	/** Torpedoes per salvo. */
 	int salvoSize = 2;
 	/**
@@ -57,10 +85,25 @@ final class Tuning {
 	 * shoots back only with a ready passive solution and runs otherwise.
 	 */
 	int pingResponse = 0;
+	/**
+	 * If positive, any enemy ping counts as news once this many seconds have passed since we last
+	 * answered one (0: only a ping after 90 s of silence). Constant pingers then get answered too.
+	 */
+	double pingRespondGap = 0;
+	/** Estimated range (m) inside which an enemy ping is answered. */
+	double pingResponseRange = 3500;
+	/** Longest range (m) for an urgent shot (enemy just pinged us); 0 = the normal envelope. */
+	double urgentFireMax = 4200;
 	/** Fire back while evading a torpedo (the boat keeps turning away; the torpedoes turn back). */
 	boolean evadeShot = true;
 	/** Largest track uncertainty (m) and range (m) for such a snap shot. */
 	double evadeShotSigma = 1200, evadeShotMaxRange = 3300;
+	/** Ping while evading when the track is too vague for a snap shot (the enemy has found us anyway). */
+	boolean evadePing = false;
+	/** Bearings-only solutions: ignore above this residual chi-square, or inflate their sigma by sqrt(chi2/ref) (off). */
+	double tmaChi2Max = 1e9, tmaChi2Ref = 0;
+	/** A target receding (aspect above the limit, degrees, faster than the speed) is only shot inside aspectFireMax (off). */
+	double aspectLimit = 180, aspectMinSpeed = 2, aspectFireMax = 1800;
 	/** Contact's angle off the bow (degrees) while stalking a contact of known range inside 4 km. */
 	double stalkOffsetClose = 60;
 	/** Least angle off the bow (degrees) of the aim point for a deliberate (not urgent) shot. */
@@ -84,4 +127,14 @@ final class Tuning {
 	boolean torpedoClimb = true;
 	/** Torpedoes steer around shoals that reach almost to the surface. */
 	boolean torpedoShoals = true;
+	/** Torpedoes home silently on a passive bearing until the predicted range is short (no pings). */
+	boolean torpedoPassive = false;
+	/** Predicted range (m) inside which a silently homing torpedo starts pinging. */
+	double torpedoPingRange = 500;
+	/** Smoothing time constant (s) for the passive line-of-sight rate. */
+	double torpedoPassiveRateTau = 2.0;
+	/** A silent torpedo runs without pinging for this long (s) on the launch estimate alone. */
+	double torpedoSilentRun = 30;
+	/** Passive homing only once this far (m) from our own boat's promised position. */
+	double torpedoOwnerClear = 400;
 }

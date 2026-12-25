@@ -89,6 +89,16 @@ final class ThreatBoard {
 	 * what identifies it among the torpedo contacts that appear in the next seconds.
 	 */
 	void addOwn(double now, double x, double y, double subHeading, double aimBearing, double launchSpeed) {
+		addOwn(now, x, y, subHeading, aimBearing, launchSpeed, Double.NaN);
+	}
+
+	/**
+	 * As above, for a boat turning at {@code yawRate} (rad/s, NaN if unknown): the weapon leaves the
+	 * tube still turning with the boat and needs seconds to check that swing before it can turn
+	 * toward its aim.
+	 */
+	void addOwn(double now, double x, double y, double subHeading, double aimBearing, double launchSpeed,
+			double yawRate) {
 		Own o = new Own();
 		o.launchTime = now;
 		o.lx = x;
@@ -101,11 +111,21 @@ final class ThreatBoard {
 		o.py = new double[n];
 		double h = subHeading, v = Math.max(launchSpeed, 2);
 		double cx = x + Math.sin(subHeading) * 40, cy = y + Math.cos(subHeading) * 40;
+		boolean inertia = Double.isFinite(yawRate);
+		double w = inertia ? yawRate : 0;
 		for (int i = 0; i < n; i++) {
 			o.px[i] = cx;
 			o.py[i] = cy;
-			double maxTurn = 0.11 * Math.min(1, (v / 20) * (v / 20)) * PRED_STEP;
-			h = Geo.norm(h + Geo.clamp(Geo.diff(aimBearing, h), -maxTurn, maxTurn));
+			double authority = Math.min(1, (v / 20) * (v / 20));
+			double maxTurn = 0.11 * authority * PRED_STEP;
+			if (inertia) {
+				double wCmd = Geo.clamp(Geo.diff(aimBearing, h) * 0.22, -0.11 * authority, 0.11 * authority);
+				double dw = 0.015 * authority * PRED_STEP;
+				w += Geo.clamp(wCmd - w, -dw, dw);
+				h = Geo.norm(h + w * PRED_STEP);
+			} else {
+				h = Geo.norm(h + Geo.clamp(Geo.diff(aimBearing, h), -maxTurn, maxTurn));
+			}
 			v += (23 - v) * (1 - Math.exp(-PRED_STEP / 3.5));
 			cx += Math.sin(h) * v * PRED_STEP;
 			cy += Math.cos(h) * v * PRED_STEP;
@@ -407,6 +427,34 @@ final class ThreatBoard {
 	void alert(double now, double bearing) {
 		alertTime = now;
 		alertBearing = bearing;
+	}
+
+	/**
+	 * Bearing of the longest-held live hostile track heard in the last 3 s (the weapon that started
+	 * the evasion), falling back to the latest hostile bearing. A track born later is more often one
+	 * of our own torpedoes re-acquired after the turn away.
+	 */
+	double primaryHostileBearing(double now) {
+		Track best = null;
+		for (Track tr : tracks) {
+			if (tr.hostile && now - tr.lastSeen < 3 && now - tr.firstSeen <= ENDURANCE
+					&& (best == null || tr.firstSeen < best.firstSeen)) {
+				best = tr;
+			}
+		}
+		return best != null ? best.bearing : hostileBearing;
+	}
+
+	/** Bearing of the loudest live hostile track heard in the last 3 s (the nearest weapon, roughly). */
+	double loudestHostileBearing(double now) {
+		Track best = null;
+		for (Track tr : tracks) {
+			if (tr.hostile && now - tr.lastSeen < 3 && now - tr.firstSeen <= ENDURANCE && Double.isFinite(tr.rl)
+					&& (best == null || tr.rl > best.rl)) {
+				best = tr;
+			}
+		}
+		return best != null ? best.bearing : hostileBearing;
 	}
 
 	boolean anyHostileRecently(double now, double window) {

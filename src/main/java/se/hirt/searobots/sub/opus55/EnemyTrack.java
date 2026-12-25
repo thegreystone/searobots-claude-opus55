@@ -34,6 +34,10 @@ final class EnemyTrack {
 	private double lastSolve = Double.NEGATIVE_INFINITY;
 	/** Time the last position came from the bearings-only solution. */
 	double tmaTime = Double.NEGATIVE_INFINITY;
+	/** A bearings-only solution whose residuals are worse than this (chi-square per sample) is ignored. */
+	double tmaChi2Max = 1e9;
+	/** If positive, solution uncertainty is inflated by sqrt(chi2 / tmaChi2Ref) when the fit is poor. */
+	double tmaChi2Ref = 0;
 
 	void reset() {
 		valid = false;
@@ -177,7 +181,13 @@ final class EnemyTrack {
 		if (!tma.solve(now, ox, oy, x, y, vx, vy, Math.max(1500, sigma))) {
 			return;
 		}
+		if (tma.chi2 > tmaChi2Max) {
+			return; // the bearings do not fit a steady course: the target is manoeuvring
+		}
 		double tmaSigma = 2 * Math.max(tma.sigmaRange, tma.sigmaCross) + 40;
+		if (tmaChi2Ref > 0 && tma.chi2 > tmaChi2Ref) {
+			tmaSigma *= Math.sqrt(tma.chi2 / tmaChi2Ref);
+		}
 		if (tmaSigma < sigma * 0.9 || tmaSigma < 400) {
 			double w = Geo.clamp(sigma * sigma / (sigma * sigma + tmaSigma * tmaSigma), 0.3, 0.9);
 			x += (tma.x - x) * w;
