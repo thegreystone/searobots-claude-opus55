@@ -35,9 +35,13 @@ final class Tuning {
 	/** Silence (s) after which the search spreads away from where its pings found nothing (0 = never). */
 	double spreadSearchAfter = 1500;
 	/** Urgent shots (enemy just pinged, or close): full speed, and turn away between the salvo's shots. */
-	boolean urgentRun = false;
+	boolean urgentRun = true;
 	/** While evading, slow down (to 10, not 7 m/s) only for terrain danger within 20 s (not 45 s). */
-	boolean fleeTerrainRisk = false;
+	boolean fleeTerrainRisk = true;
+	/** While evading, run on toward the edge and then along it instead of turning inward early. */
+	boolean hugEdge = false;
+	/** Apply {@link #fleeTerrainRisk} also while escaping after our own salvo. */
+	boolean escapeTerrainRisk = false;
 	/** Torpedoes per salvo. */
 	int salvoSize = 2;
 	/**

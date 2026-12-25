@@ -496,7 +496,9 @@ public class Opus55Submarine implements SubmarineController {
 
 		// ---------------- Safety and helm ----------------
 		boolean running = mode == Mode.EVADE && tune.evadeCourse;
-		if (!running || nav.boundaryDistance(x, y) < 1000) {
+		if (running && tune.hugEdge) {
+			desiredHeading = hugEdge(x, y, desiredHeading);
+		} else if (!running || nav.boundaryDistance(x, y) < 1000) {
 			desiredHeading = nav.keepInside(x, y, heading, speed, desiredHeading);
 		}
 		double safeHeading = nav.safeHeading(in.tick(), x, y, z, heading, self.velocity().angular().z(), speed,
@@ -506,7 +508,7 @@ public class Opus55Submarine implements SubmarineController {
 		// time to climb; a fast grounding is lethal.
 		// Outrunning a torpedo, every metre counts: brake only for an imminent grounding (the
 		// danger horizon also flags marginal clearances the boat sails past).
-		boolean fleeing = tune.fleeTerrainRisk && running;
+		boolean fleeing = tune.fleeTerrainRisk && (running || (tune.escapeTerrainRisk && mode == Mode.ESCAPE));
 		if (nav.timeToDanger() < (fleeing ? 20 : 45) && desiredSpeed > 7) {
 			desiredSpeed = fleeing ? 10 : 7;
 			glide = false;
@@ -595,6 +597,33 @@ public class Opus55Submarine implements SubmarineController {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * Evading near the edge of the area: run on toward it, then along it. Turning inward early (as
+	 * the ordinary margin of almost 2 km does at full speed) swings the boat across the torpedo's
+	 * path; following the edge keeps it astern far longer. Inside 900 m of the edge an outward
+	 * course is bent onto the edge's tangent nearest to it, leaning inward the closer we get.
+	 */
+	private double hugEdge(double x, double y, double desired) {
+		double bd = nav.boundaryDistance(x, y);
+		if (bd > 900) {
+			return desired;
+		}
+		// Inward normal from the gradient of the distance to the boundary (any convex area).
+		double gx = nav.boundaryDistance(x + 10, y) - nav.boundaryDistance(x - 10, y);
+		double gy = nav.boundaryDistance(x, y + 10) - nav.boundaryDistance(x, y - 10);
+		if (gx == 0 && gy == 0) {
+			return desired;
+		}
+		double inward = Math.atan2(gx, gy);
+		if (Math.abs(Geo.diff(desired, inward)) <= Math.PI / 2) {
+			return desired; // already heading inward or along the edge
+		}
+		double t1 = Geo.norm(inward + Math.PI / 2), t2 = Geo.norm(inward - Math.PI / 2);
+		boolean first = Math.abs(Geo.diff(desired, t1)) < Math.abs(Geo.diff(desired, t2));
+		double lean = Math.toRadians(45) * Geo.clamp((900 - bd) / 600, 0, 1);
+		return first ? Geo.norm(t1 - lean) : Geo.norm(t2 + lean);
 	}
 
 	/** Schedules a salvo at the lead-corrected enemy position; {@code egress} is our promised escape. */
