@@ -37,6 +37,35 @@ final class Helm {
 	private boolean sprinting;
 
 	/** Requests sprint-and-drift between two speeds for the next {@link #steer} call. */
+	// Choose the turn direction by time to come round (yaw rate lag) instead of the shorter arc.
+	private boolean yawAware;
+
+	void yawAware(boolean on) {
+		yawAware = on;
+	}
+
+	/**
+	 * Seconds to turn through {@code delta} (signed) with full rudder that way, starting at yaw rate
+	 * {@code w0}: the rate approaches the steady full-rudder rate {@code wMax} with the engine's
+	 * 30 s lag, so a boat already swinging the other way first has to stop its swing.
+	 */
+	static double timeToTurn(double delta, double w0, double wMax) {
+		double u = Math.signum(delta);
+		double target = Math.abs(delta);
+		double a = u * w0 - wMax;
+		double lo = 0, hi = 900;
+		for (int i = 0; i < 40; i++) {
+			double mid = 0.5 * (lo + hi);
+			double th = wMax * mid + a * TAU * (1 - Math.exp(-mid / TAU));
+			if (th >= target) {
+				hi = mid;
+			} else {
+				lo = mid;
+			}
+		}
+		return hi;
+	}
+
 	void glide(double low, double high) {
 		glideLow = low;
 		glideHigh = high;
@@ -107,9 +136,15 @@ final class Helm {
 
 		// ---------- Heading ----------
 		double err = Geo.diff(desiredHeading, pose.heading());
-		lastHeadingError = err;
 		double vEff = Math.max(Math.abs(v), 0.3);
 		double wMax = Math.max(1e-4, maxYawRate(vEff, cf) * 0.9);
+		if (yawAware && Math.abs(err) > Math.toRadians(60)) {
+			double errLong = err - Math.copySign(2 * Math.PI, err);
+			if (timeToTurn(errLong, yawRate, wMax) + 3 < timeToTurn(err, yawRate, wMax)) {
+				err = errLong; // keep swinging the way we already are: quicker than stopping the swing
+			}
+		}
+		lastHeadingError = err;
 		double ae = Math.abs(err);
 		// Rate we can still stop within the remaining error, and a damped linear tail near zero.
 		double rStop = 0.8 * Math.sqrt(2 * wMax * ae / TAU);

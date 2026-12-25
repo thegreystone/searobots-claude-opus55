@@ -18,7 +18,8 @@ final class BearingTma {
 	private static final double SAMPLE_INTERVAL = 2.0;
 	private static final double WINDOW = 200;
 	private static final double FADE = 120;
-	private static final double SIGMA_V = 5.0;
+	/** Prior on target speed (m/s): a tight prior pulls moving targets in close (bearing rate = v / r). */
+	double sigmaV = 5.0;
 	private static final double INFLATION = 2.0;
 
 	private final double[] ts = new double[CAP], xs = new double[CAP], ys = new double[CAP], bs = new double[CAP],
@@ -194,7 +195,7 @@ final class BearingTma {
 			double s = sigs[i] * INFLATION;
 			c += Math.exp(-age / FADE) * r * r / (s * s);
 		}
-		c += (th[2] * th[2] + th[3] * th[3]) / (SIGMA_V * SIGMA_V);
+		c += (th[2] * th[2] + th[3] * th[3]) / (sigmaV * sigmaV);
 		double dr = Geo.dist(ox, oy, th[0], th[1]) - priorRange;
 		c += dr * dr / (rangePriorSigma * rangePriorSigma);
 		return c;
@@ -234,7 +235,7 @@ final class BearingTma {
 			}
 		}
 		// Velocity prior toward zero.
-		double lv = 1.0 / (SIGMA_V * SIGMA_V);
+		double lv = 1.0 / (sigmaV * sigmaV);
 		a[2][2] += lv;
 		a[3][3] += lv;
 		g[2] -= lv * th[2];

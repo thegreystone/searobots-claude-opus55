@@ -10,6 +10,8 @@ final class Tuning {
 	boolean passiveFire = true;
 	/** Largest track uncertainty (m) accepted for a passive shot. */
 	double passiveSigmaMax = 900;
+	/** Within this estimated range (m) a passive shot accepts uncertainty up to passiveSigmaClose (0 = off). */
+	double passiveCloseRange = 1800, passiveSigmaClose = 0;
 	/** Longest time (s) since the last passive bearing accepted for a passive shot. */
 	double passiveBearingAge = 20;
 	/** Estimated range (m) below which stalking turns into an attack. */
@@ -94,6 +96,12 @@ final class Tuning {
 	double pingResponseRange = 3500;
 	/** Longest range (m) for an urgent shot (enemy just pinged us); 0 = the normal envelope. */
 	double urgentFireMax = 4200;
+	/** Answer an enemy ping with a shot out to {@link #urgentFireMax} (not just fireMax + 1000). */
+	boolean pingShootRangeUrgent = false;
+	/** Turn the way that comes round sooner given the yaw lag: 0 never, 1 evading/escaping/attacking, 2 always. */
+	int yawAwareTurns = 0;
+	/** The evasion course's turn cost uses the time to come round given the yaw lag (pair with yawAwareTurns). */
+	boolean yawAwareCourse = false;
 	/** Fire back while evading a torpedo (the boat keeps turning away; the torpedoes turn back). */
 	boolean evadeShot = true;
 	/** Largest track uncertainty (m) and range (m) for such a snap shot. */
@@ -102,6 +110,8 @@ final class Tuning {
 	boolean evadePing = false;
 	/** Bearings-only solutions: ignore above this residual chi-square, or inflate their sigma by sqrt(chi2/ref) (off). */
 	double tmaChi2Max = 1e9, tmaChi2Ref = 0;
+	/** Bearings-only TMA prior on target speed (m/s). */
+	double tmaSigmaV = 5.0;
 	/** A target receding (aspect above the limit, degrees, faster than the speed) is only shot inside aspectFireMax (off). */
 	double aspectLimit = 180, aspectMinSpeed = 2, aspectFireMax = 1800;
 	/** Contact's angle off the bow (degrees) while stalking a contact of known range inside 4 km. */
@@ -129,6 +139,8 @@ final class Tuning {
 	boolean torpedoShoals = true;
 	/** Torpedoes home silently on a passive bearing until the predicted range is short (no pings). */
 	boolean torpedoPassive = false;
+	/** Seconds after launch before a torpedo starts pinging. */
+	double torpedoHoldoff = 5;
 	/** Predicted range (m) inside which a silently homing torpedo starts pinging. */
 	double torpedoPingRange = 500;
 	/** Smoothing time constant (s) for the passive line-of-sight rate. */

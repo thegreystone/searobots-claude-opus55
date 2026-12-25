@@ -105,6 +105,7 @@ public class Opus55Submarine implements SubmarineController {
 	/** Firing envelope's outer limit for the current target (m). */
 	private double fireMaxNow = 2750;
 	private double recedingFireMax = Double.MAX_VALUE;
+	private double yawRateNow, wMaxNow = 0.04;
 	private double stuckSince = Double.NaN, backOffUntil = Double.NEGATIVE_INFINITY;
 	private double lastBackOff = Double.NEGATIVE_INFINITY;
 
@@ -126,6 +127,7 @@ public class Opus55Submarine implements SubmarineController {
 		this.tune = tuning;
 		enemy.tmaChi2Max = tuning.tmaChi2Max;
 		enemy.tmaChi2Ref = tuning.tmaChi2Ref;
+		enemy.tma.sigmaV = tuning.tmaSigmaV;
 	}
 
 	@Override
@@ -247,6 +249,8 @@ public class Opus55Submarine implements SubmarineController {
 		double speed = self.surgeSpeed();
 
 		enemy.coast(DT);
+		yawRateNow = self.velocity().angular().z();
+		wMaxNow = Math.max(1e-4, Helm.maxYawRate(Math.max(Math.abs(speed), 6), Helm.controlFactor(self.hp(), 1000)) * 0.9);
 		processSonar(in, x, y, z);
 
 		if (enemy.valid && t - enemy.updateTime > 240) {
@@ -309,7 +313,8 @@ public class Opus55Submarine implements SubmarineController {
 				&& mode != Mode.ATTACK && (!enemy.valid || enemyRange < tune.pingResponseRange)) {
 			lastPingResponse = t;
 			boolean canShoot = self.torpedoesRemaining() > 0 && t - lastSalvo > 30
-					&& (!enemy.valid || enemyRange < tune.fireMax + 1000);
+					&& (!enemy.valid || enemyRange < (tune.pingShootRangeUrgent ? Math.max(tune.fireMax + 1000,
+							tune.urgentFireMax) : tune.fireMax + 1000));
 			if (tune.pingResponse == 1) {
 				canShoot = false;
 			} else if (tune.pingResponse == 2) {
@@ -496,7 +501,11 @@ public class Opus55Submarine implements SubmarineController {
 			// A good passive solution is enough: our torpedoes find the target with their own
 			// pings, and not pinging ourselves gives the enemy nothing to shoot back at.
 			boolean recentRange = !tune.passiveNeedsRecentRange || t - Math.max(enemy.fixTime, enemy.tmaTime) < 90;
-			boolean passive = tune.passiveFire && enemy.sigma < tune.passiveSigmaMax && recentRange
+			// Close in, the torpedo's own seeker covers a vague solution, and a ping would only draw an
+			// instant answer at a range nobody can outrun.
+			double sigmaMax = enemyRange < tune.passiveCloseRange ? Math.max(tune.passiveSigmaMax, tune.passiveSigmaClose)
+					: tune.passiveSigmaMax;
+			boolean passive = tune.passiveFire && enemy.sigma < sigmaMax && recentRange
 					&& t - enemy.bearingTime < tune.passiveBearingAge && enemyRange > tune.passiveMinRange;
 			boolean solution = fresh || passive;
 			if (salvoLeft == 0 && !solution && shootable && t - lastPing > 5.2) {
@@ -621,6 +630,8 @@ public class Opus55Submarine implements SubmarineController {
 		if (glide) {
 			helm.glide(tune.glideLow, tune.glideHigh);
 		}
+		helm.yawAware(tune.yawAwareTurns == 2 || (tune.yawAwareTurns == 1
+				&& (mode == Mode.EVADE || mode == Mode.ESCAPE || mode == Mode.ATTACK)));
 		helm.steer(in, safeHeading, safeDepth, desiredSpeed, glide);
 		helm.apply(out);
 		backOffIfAground(out, x, y, z, speed, desiredSpeed);
@@ -723,6 +734,13 @@ public class Opus55Submarine implements SubmarineController {
 			double chase = (v * c + Math.sqrt(v * v * c * c + u * u - v * v)) / (u * u - v * v) / t0;
 			double run = nav.runLength(x, y, h, 3500, 600, -70);
 			double turn = Math.abs(Geo.diff(h, heading));
+			if (tune.yawAwareCourse) {
+				// Turn cost as the angle a full-rate turn covers in the time it really takes (either way).
+				double e = Geo.diff(h, heading), eLong = e - Math.copySign(2 * Math.PI, e);
+				double tShort = Helm.timeToTurn(e, yawRateNow, wMaxNow);
+				turn = (tune.yawAwareTurns > 0 ? Math.min(tShort, Helm.timeToTurn(eLong, yawRateNow, wMaxNow)) : tShort)
+						* wMaxNow;
+			}
 			double score = chase * Math.min(1, run / 3000) - 0.12 * turn;
 			// Stick with the course already chosen: flip-flopping between two similar courses on
 			// either side leaves the rudder swinging while the torpedo closes.
@@ -904,7 +922,7 @@ public class Opus55Submarine implements SubmarineController {
 		m.os = ESCAPE_PROMISE_SPEED;
 		m.oRadius = 500;
 		m.oGrowth = 4.0;
-		m.holdoff = 5;
+		m.holdoff = tune.torpedoHoldoff;
 		int shot = salvoTotal - remainingInSalvo; // 0 for the first torpedo of the salvo
 		m.spread = shot == 0 ? 0 : (shot % 2 == 1 ? 150 : -150);
 		double bearing = Geo.bearing(x, y, aimX, aimY);
