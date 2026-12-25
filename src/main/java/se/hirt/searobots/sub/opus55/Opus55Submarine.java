@@ -48,7 +48,6 @@ public class Opus55Submarine implements SubmarineController {
 	}
 
 	private static final double DT = 0.02;
-	private static final double SALVO_GAP = 2.0;
 	private static final double ESCAPE_TIME = 270;
 	private static final double ESCAPE_PROMISE_SPEED = 11;
 	private static final double EVADE_ENDURANCE = 265;
@@ -416,7 +415,7 @@ public class Opus55Submarine implements SubmarineController {
 		if (salvoLeft > 0 && t >= nextShot) {
 			fire(out, self, x, y, z, salvoAimX, salvoAimY, salvoLeft);
 			salvoLeft--;
-			nextShot = t + SALVO_GAP;
+			nextShot = t + tune.salvoGap;
 			if (salvoLeft == 0 && mode == Mode.ATTACK) {
 				setMode(Mode.ESCAPE);
 			}

@@ -22,6 +22,12 @@ final class Tuning {
 	double runOutSpeed = 12, runOutMinSpeed = 7.5;
 	/** Torpedoes per salvo. */
 	int salvoSize = 2;
+	/**
+	 * Seconds between the torpedoes of a salvo. Since engine 0.1.5 a blast cripples torpedoes within
+	 * ~27 m and sets off armed warheads within ~14 m, so the second weapon must trail well clear of the
+	 * first to survive its detonation and finish the target.
+	 */
+	double salvoGap = 6.0;
 	/** Passive shots require a fix or a bearings-only solution from the last 90 seconds. */
 	boolean passiveNeedsRecentRange = true;
 	/**
