@@ -23,8 +23,25 @@ final class ThreatBoard {
 		double lx, ly;
 		double subHeading;
 		double aimBearing;
+		double launchSpeed;
 		boolean claimed;
+		/** Predicted track, one point per {@link #PRED_STEP} seconds after launch. */
+		double[] px, py;
+
+		/** Predicted position {@code age} seconds after launch (the last point beyond the table). */
+		double predX(double age) {
+			int i = (int) Math.clamp(Math.round(age / PRED_STEP), 0, px.length - 1);
+			return px[i];
+		}
+
+		double predY(double age) {
+			int i = (int) Math.clamp(Math.round(age / PRED_STEP), 0, py.length - 1);
+			return py[i];
+		}
 	}
+
+	private static final double PRED_STEP = 0.5;
+	private static final double PRED_SPAN = 40;
 
 	/** A heard torpedo contact. */
 	static final class Track {
@@ -37,6 +54,8 @@ final class ThreatBoard {
 		boolean hostile;
 		double unexplainedSince = Double.NaN;
 		int updates;
+		/** The sonar classified it as a torpedo at least once (not just a fast speed estimate). */
+		boolean classified;
 		double fixX = Double.NaN, fixY = Double.NaN, fixTime = Double.NEGATIVE_INFINITY;
 	}
 
@@ -61,12 +80,36 @@ final class ThreatBoard {
 	double alertBearing = Double.NaN;
 
 	void addOwn(double now, double x, double y, double subHeading, double aimBearing) {
+		addOwn(now, x, y, subHeading, aimBearing, 5);
+	}
+
+	/**
+	 * Records one of our launches. The weapon leaves the bow along the boat's heading and turns
+	 * toward its aim bearing at the rate its fins allow while it accelerates; the predicted track is
+	 * what identifies it among the torpedo contacts that appear in the next seconds.
+	 */
+	void addOwn(double now, double x, double y, double subHeading, double aimBearing, double launchSpeed) {
 		Own o = new Own();
 		o.launchTime = now;
 		o.lx = x;
 		o.ly = y;
 		o.subHeading = subHeading;
 		o.aimBearing = aimBearing;
+		o.launchSpeed = launchSpeed;
+		int n = (int) (PRED_SPAN / PRED_STEP) + 1;
+		o.px = new double[n];
+		o.py = new double[n];
+		double h = subHeading, v = Math.max(launchSpeed, 2);
+		double cx = x + Math.sin(subHeading) * 40, cy = y + Math.cos(subHeading) * 40;
+		for (int i = 0; i < n; i++) {
+			o.px[i] = cx;
+			o.py[i] = cy;
+			double maxTurn = 0.11 * Math.min(1, (v / 20) * (v / 20)) * PRED_STEP;
+			h = Geo.norm(h + Geo.clamp(Geo.diff(aimBearing, h), -maxTurn, maxTurn));
+			v += (23 - v) * (1 - Math.exp(-PRED_STEP / 3.5));
+			cx += Math.sin(h) * v * PRED_STEP;
+			cy += Math.cos(h) * v * PRED_STEP;
+		}
 		own.add(o);
 	}
 
@@ -80,27 +123,44 @@ final class ThreatBoard {
 		return n;
 	}
 
-	/** Claims an unclaimed recent launch for a new track appearing on this bearing. */
-	private boolean claimLaunch(double now, double bearing) {
+	/**
+	 * Claims an unclaimed recent launch for a new track appearing on this bearing: the launch whose
+	 * predicted position lies closest to the bearing, within a tolerance that grows with the
+	 * prediction's age. (A hostile weapon launched at the same moment from elsewhere must not
+	 * take over our claim, or our own torpedo would then look hostile.)
+	 */
+	private boolean claimLaunch(double now, double x, double y, double bearing) {
+		Own best = null;
+		double bestScore = 1;
 		for (Own o : own) {
 			double age = now - o.launchTime;
-			if (o.claimed || age < 0 || age > 25) {
+			if (o.claimed || age < 0 || age > 30) {
 				continue;
 			}
-			boolean alongTube = Math.abs(Geo.diff(bearing, o.subHeading)) < Math.toRadians(70);
-			boolean alongAim = Math.abs(Geo.diff(bearing, o.aimBearing)) < Math.toRadians(50);
-			if (alongTube || alongAim) {
-				o.claimed = true;
-				return true;
+			double pb = Geo.bearing(x, y, o.predX(age), o.predY(age));
+			double tol = Math.toRadians(15 + 1.2 * age);
+			double score = Math.abs(Geo.diff(bearing, pb)) / tol;
+			if (score < bestScore) {
+				bestScore = score;
+				best = o;
 			}
+		}
+		if (best != null) {
+			best.claimed = true;
+			return true;
 		}
 		return false;
 	}
 
-	/** A new track right next to one of our tracked weapons is that weapon (or its salvo partner). */
-	private boolean nearOwnTrack(double bearing) {
+	/**
+	 * A new track right next to one of our young tracked weapons is that weapon (or its salvo
+	 * partner) after a track split. Older weapons are far down range, where an incoming torpedo
+	 * would share their bearing.
+	 */
+	private boolean nearOwnTrack(double now, double bearing) {
 		for (Track tr : tracks) {
-			if (tr.own && !tr.hostile && Math.abs(Geo.diff(bearing, tr.bearing)) < Math.toRadians(20)) {
+			if (tr.own && !tr.hostile && now - tr.firstSeen < 30
+					&& Math.abs(Geo.diff(bearing, tr.bearing)) < Math.toRadians(15)) {
 				return true;
 			}
 		}
@@ -130,6 +190,10 @@ final class ThreatBoard {
 	 *            our heading, for the baffle check
 	 */
 	void update(double now, double heading, double noiseLevel, List<SonarContact> torpedoContacts) {
+		update(now, Double.NaN, Double.NaN, heading, noiseLevel, torpedoContacts);
+	}
+
+	void update(double now, double x, double y, double heading, double noiseLevel, List<SonarContact> torpedoContacts) {
 		for (SonarContact c : torpedoContacts) {
 			Track best = null;
 			double bestOff = Math.toRadians(9);
@@ -146,8 +210,8 @@ final class ThreatBoard {
 				best = new Track();
 				best.firstSeen = now;
 				best.bearing = c.bearing();
-				best.own = claimLaunch(now, c.bearing()) || reacquireOwn(now, c.bearing())
-						|| nearOwnTrack(c.bearing());
+				best.own = (Double.isFinite(x) && claimLaunch(now, x, y, c.bearing())) || reacquireOwn(now, c.bearing())
+						|| nearOwnTrack(now, c.bearing());
 				tracks.add(best);
 			} else {
 				double dt = now - best.lastSeen;
@@ -166,6 +230,7 @@ final class ThreatBoard {
 				best.minRl = best.rl;
 			}
 			best.updates++;
+			best.classified |= c.classification() == SonarContact.Classification.TORPEDO;
 
 			if (!best.hostile) {
 				boolean explained = best.own;
@@ -174,16 +239,12 @@ final class ThreatBoard {
 					best.unexplainedSince = Double.NaN;
 				} else if (Double.isNaN(best.unexplainedSince)) {
 					best.unexplainedSince = now;
-				} else if (now - best.unexplainedSince > (alerted ? 0.3 : 1.5)) {
+				} else if (now - best.unexplainedSince > confirmTime(best, alerted)) {
 					best.hostile = true;
 				}
 			}
 			if (best.hostile) {
-				if (lastHostile < now - 60) {
-					hostileSince = now;
-				}
-				lastHostile = now;
-				hostileBearing = c.bearing();
+				hostileUpdate(now, best, c.bearing());
 			}
 		}
 		for (int i = tracks.size() - 1; i >= 0; i--) {
@@ -199,6 +260,23 @@ final class ThreatBoard {
 		spent.removeIf(tr -> now - tr.lastSeen > 6 || now - tr.firstSeen > 100);
 		own.removeIf(o -> now - o.launchTime > 300);
 	}
+
+	/**
+	 * Seconds an unexplained torpedo track must persist before it counts as hostile. A faint
+	 * contact too weak to classify is a torpedo only by its speed estimate, which is off by up to
+	 * half on such contacts: a boat sprinting several kilometres away flickers in and out of the
+	 * torpedo speed band. A real weapon keeps coming and soon classifies, so an unclassified track
+	 * must hold for longer and with several updates.
+	 */
+	private double confirmTime(Track tr, boolean alerted) {
+		if (!persistUnclassified || tr.classified) {
+			return alerted ? 0.3 : 1.5;
+		}
+		return tr.updates < 4 ? Double.MAX_VALUE : (alerted ? 2 : 5);
+	}
+
+	/** Require persistence from unclassified torpedo tracks (see {@link #confirmTime}). */
+	boolean persistUnclassified = true;
 
 	/**
 	 * True if a contact that the sonar calls a submarine is really a torpedo coasting after its fuel
@@ -291,14 +369,39 @@ final class ThreatBoard {
 		best.fixY = py;
 		best.fixTime = now;
 		if (best.hostile) {
-			if (lastHostile < now - 60) {
-				hostileSince = now;
+			if (hostileUpdate(now, best, bearing)) {
+				hostileRange = range;
 			}
-			lastHostile = now;
-			hostileBearing = bearing;
-			hostileRange = range;
 		}
 	}
+
+	/**
+	 * A hostile track was heard. Only a weapon that can still be running counts: a track first
+	 * heard longer ago than a torpedo's endurance is a spent one coasting to a stop (it keeps its
+	 * torpedo tonal), and must neither prolong the evasion nor mask a fresh salvo behind it. Each
+	 * live track keeps the evasion going until it too must have run dry.
+	 *
+	 * @return true if the track is live
+	 */
+	private boolean hostileUpdate(double now, Track tr, double bearing) {
+		if (perTrackEndurance && now - tr.firstSeen > ENDURANCE) {
+			return false;
+		}
+		if (lastHostile < now - 60) {
+			hostileSince = now;
+		}
+		lastHostile = now;
+		hostileBearing = bearing;
+		liveUntil = Math.max(liveUntil, perTrackEndurance ? tr.firstSeen + ENDURANCE : hostileSince + ENDURANCE);
+		return true;
+	}
+
+	/** Seconds from first hearing a weapon until it must have run out of fuel (240 s, with margin). */
+	static final double ENDURANCE = 265;
+	/** Time until which some live hostile weapon may still be running. */
+	double liveUntil = Double.NEGATIVE_INFINITY;
+	/** Evasion lasts per hostile track (not per episode, which a spent weapon can keep open). */
+	boolean perTrackEndurance = true;
 
 	/** Records a suspected enemy launch transient on a bearing. */
 	void alert(double now, double bearing) {

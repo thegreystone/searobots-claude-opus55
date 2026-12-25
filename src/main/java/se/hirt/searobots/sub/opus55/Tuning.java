@@ -20,6 +20,20 @@ final class Tuning {
 	double passiveMinRange = 0;
 	/** Speed (m/s) while setting up a shot on the run, and the least speed to fire at. */
 	double runOutSpeed = 12, runOutMinSpeed = 7.5;
+	/** Search from vantage points chosen by acoustic line of sight over unsearched water. */
+	boolean vantageSearch = false;
+	/** Quiet time (s) after which, and least time (s) between, pings from a reached vantage point. */
+	double vantagePingSilence = 240, vantagePingGap = 200;
+	/** Evade along the course that best combines chase time, room to run and turn (not straight away). */
+	boolean evadeCourse = true;
+	/** Unclassified (speed-only) torpedo tracks must persist before they count as hostile. */
+	boolean persistUnclassified = true;
+	/** An unclassified fast contact on the bearing of a distant known enemy is that enemy, not a torpedo. */
+	boolean enemyBearingGuard = true;
+	/** Evade until every live hostile track's weapon must have run dry (not per episode). */
+	boolean perTrackEndurance = true;
+	/** Silence (s) after which the search spreads away from where its pings found nothing (0 = never). */
+	double spreadSearchAfter = 0;
 	/** Torpedoes per salvo. */
 	int salvoSize = 2;
 	/**
