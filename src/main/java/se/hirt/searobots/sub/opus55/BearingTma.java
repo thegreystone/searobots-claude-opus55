@@ -18,7 +18,8 @@ final class BearingTma {
 	private static final double SAMPLE_INTERVAL = 2.0;
 	private static final double WINDOW = 200;
 	private static final double FADE = 120;
-	private static final double SIGMA_V = 5.0;
+	/** Prior on target speed (m/s): a tight prior pulls moving targets in close (bearing rate = v / r). */
+	double sigmaV = 5.0;
 	private static final double INFLATION = 2.0;
 
 	private final double[] ts = new double[CAP], xs = new double[CAP], ys = new double[CAP], bs = new double[CAP],
@@ -32,6 +33,8 @@ final class BearingTma {
 	/** One-sigma uncertainty along our line of sight (range) and across it (metres). */
 	double sigmaRange, sigmaCross;
 	double solvedAt = Double.NEGATIVE_INFINITY;
+	/** Weighted mean of the squared normalized bearing residuals of the last solution (1 = as expected). */
+	double chi2;
 	/** Why the last solve failed (diagnostics only). */
 	String failure = "";
 
@@ -151,12 +154,31 @@ final class BearingTma {
 			vx *= 15 / sp;
 			vy *= 15 / sp;
 		}
+		chi2 = residualChi2(now, th);
 		sigmaRange = Math.sqrt(Math.max(varRange, 0));
 		sigmaCross = Math.sqrt(Math.max(varCross, 0));
 		solvedAt = now;
 		valid = true;
 		failure = "";
 		return true;
+	}
+
+	private double residualChi2(double now, double[] th) {
+		double c = 0, wsum = 0;
+		for (int i = 0; i < n; i++) {
+			double age = now - ts[i];
+			if (age > WINDOW || age < 0) {
+				continue;
+			}
+			double tau = -age;
+			double pred = Math.atan2(th[0] + th[2] * tau - xs[i], th[1] + th[3] * tau - ys[i]);
+			double r = Geo.diff(bs[i], pred);
+			double s = sigs[i] * INFLATION;
+			double w = Math.exp(-age / FADE);
+			c += w * r * r / (s * s);
+			wsum += w;
+		}
+		return wsum > 0 ? c / wsum : 0;
 	}
 
 	private double cost(double now, double[] th, double ox, double oy, double priorRange, double rangePriorSigma) {
@@ -173,7 +195,7 @@ final class BearingTma {
 			double s = sigs[i] * INFLATION;
 			c += Math.exp(-age / FADE) * r * r / (s * s);
 		}
-		c += (th[2] * th[2] + th[3] * th[3]) / (SIGMA_V * SIGMA_V);
+		c += (th[2] * th[2] + th[3] * th[3]) / (sigmaV * sigmaV);
 		double dr = Geo.dist(ox, oy, th[0], th[1]) - priorRange;
 		c += dr * dr / (rangePriorSigma * rangePriorSigma);
 		return c;
@@ -213,7 +235,7 @@ final class BearingTma {
 			}
 		}
 		// Velocity prior toward zero.
-		double lv = 1.0 / (SIGMA_V * SIGMA_V);
+		double lv = 1.0 / (sigmaV * sigmaV);
 		a[2][2] += lv;
 		a[3][3] += lv;
 		g[2] -= lv * th[2];

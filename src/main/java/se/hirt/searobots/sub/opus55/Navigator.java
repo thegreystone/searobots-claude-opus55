@@ -401,6 +401,21 @@ final class Navigator {
 		return true;
 	}
 
+	/**
+	 * Length (m) of a straight run along a heading before it comes within {@code edgeMargin} of the
+	 * boundary or over ground shallower than {@code minFloor}, sampled every 100 m up to {@code max}.
+	 */
+	double runLength(double x, double y, double heading, double max, double edgeMargin, double minFloor) {
+		double sx = Math.sin(heading), sy = Math.cos(heading);
+		for (double d = 100; d <= max; d += 100) {
+			double px = x + sx * d, py = y + sy * d;
+			if (area.distanceToBoundary(px, py) < edgeMargin || maxFloorAt(px, py) > minFloor) {
+				return d - 100;
+			}
+		}
+		return max;
+	}
+
 	double boundaryDistance(double x, double y) {
 		return area.distanceToBoundary(x, y);
 	}
